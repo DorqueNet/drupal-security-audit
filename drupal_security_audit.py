@@ -943,6 +943,11 @@ def main(argv=None):
     parser.add_argument('--bump', action='store_true', help='Include Composer --bump-after-update in suggested update commands; never execute them')
     parser.add_argument('--check-constraints', action='store_true', help='Run read-only Composer dry-run previews of suggested groups; suppress failed or unavailable update commands')
     parser.add_argument('--copy', action='store_true', help='Copy the advisory summary to the host clipboard')
+    parser.add_argument('--findings-ok', dest='findings_ok', action='store_true',
+                        help='Return 0 for completed audits with findings (default for DDEV wrapper)')
+    parser.add_argument('--strict-exit-code', dest='findings_ok', action='store_false',
+                        help='Return 1 for findings, including when using the DDEV wrapper')
+    parser.set_defaults(findings_ok=False)
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args(argv)
     if min(args.timeout, args.details_timeout) <= 0:
@@ -994,6 +999,11 @@ def main(argv=None):
         if any('coverage' in w.lower() or 'completeness' in w.lower() for w in coverage):
             return 2
         if rows or code or any(data.get(k) for k in ('abandoned', 'filter', 'cooldown', 'malware')):
+            if args.findings_ok:
+                print('Audit completed — findings detected. Both reports saved. '
+                      'Exit 0 in findings-ok mode; use --strict-exit-code for automation.')
+                return 0
+            print('Audit completed — findings detected. Exit 1 indicates findings, not an operational failure.')
             return 1
         return 0
     except (AuditError, OSError, EOFError, ValueError) as exc:

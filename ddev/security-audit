@@ -4,4 +4,4 @@
 ## Example: ddev security-audit --bump
 set -euo pipefail
 root="${DDEV_APPROOT:?DDEV_APPROOT is not set}"
-exec python3 "$root/.ddev/security-audit/drupal_security_audit.py" "$root" --runner ddev "$@"
+exec python3 "$root/.ddev/security-audit/drupal_security_audit.py" "$root" --runner ddev --findings-ok "$@"

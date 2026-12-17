@@ -65,23 +65,44 @@ Wait for startup to finish, then run the audit from the utility checkout (or use
 
 ## Optional DDEV project command
 
-From this tool's checkout, substitute the actual project directory below:
+From this tool's checkout, install the command locally in a Drupal project that is also the Git repository root:
 
 ```sh
 PROJECT=/path/to/drupal-project
-mkdir -p "$PROJECT/.ddev/commands/host" "$PROJECT/.ddev/security-audit"
-cp -n drupal_security_audit.py "$PROJECT/.ddev/security-audit/"
-cp -n ddev/security-audit "$PROJECT/.ddev/commands/host/"
-chmod +x "$PROJECT/.ddev/commands/host/security-audit"
+bash ddev/install-local "$PROJECT"
 cd "$PROJECT"
 ddev start
 ddev security-audit
 ddev security-audit -v
 ddev security-audit --copy
 ddev security-audit --bump
+ddev security-audit --check-constraints
 ```
 
-The wrapper uses host Python and the project's containerized Composer. It does not install Python in a container or create a global DDEV command. Review existing files before installing; `cp -n` avoids replacing them. The wrapper and Python file can be committed to the Drupal project or kept local. To upgrade the copied utility, review and replace both files intentionally. Remove the two copied files to uninstall. You may also just run the CLI with `--runner ddev` from the utility checkout.
+The installer adds the following repository-local ignore rules to Git's `info/exclude` file before copying the utility:
+
+```gitignore
+/.ddev/security-audit/
+/.ddev/commands/host/security-audit
+/security-audit/
+```
+
+This keeps the local installation and default reports out of team commits without modifying the project's tracked `.gitignore`. The installer refuses to proceed if those paths already contain tracked files or existing ignore rules override the exclusions. It does not overwrite existing installed files. Git worktrees may share the local exclusions. For a nested Composer project, add equivalent paths relative to the Git root to your local exclude file manually before copying the files. Git ignore rules cannot protect already tracked files or prevent a deliberate force-add.
+
+The wrapper uses host Python and the project's containerized Composer. It does not install Python in a container or create a global DDEV command. To upgrade an existing local installation, run the installer to establish exclusions, then review and intentionally replace **both** copied files from the utility checkout:
+
+```sh
+PROJECT=/path/to/drupal-project
+bash ddev/install-local "$PROJECT"
+# After reviewing the existing local copies:
+cp drupal_security_audit.py "$PROJECT/.ddev/security-audit/"
+cp ddev/security-audit "$PROJECT/.ddev/commands/host/"
+chmod +x "$PROJECT/.ddev/commands/host/security-audit"
+```
+
+Remove the two copied files to uninstall; the local exclude rules may be left in place or removed manually. You may also run the CLI directly with `--runner ddev` from the utility checkout.
+
+By default, the DDEV wrapper returns exit 0 for a completed audit with findings and prints an explicit completion message. This avoids DDEV's misleading generic command-failure message. Operational errors and incomplete coverage remain nonzero. Use `ddev security-audit --strict-exit-code` for CI or other automation that must fail on findings; DDEV may then print its generic nonzero-exit message.
 
 ## Example output (synthetic, shortened)
 
@@ -220,6 +241,8 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 | 1 | Advisory or other Composer policy finding, including ignored advisories returned by Composer |
 | 2 | Operational failure or detected incomplete coverage; a report is written for coverage warnings when usable JSON exists |
 | 130 | Interrupted by user |
+
+Direct Python invocation defaults to strict exit codes, as listed above. The DDEV custom command defaults to `--findings-ok`, which changes only the completed-findings exit code from 1 to 0. Use `--strict-exit-code` to restore the table behavior. Coverage or operational failures are never converted to success by this option. The flag does not change the audit results or report content.
 
 ## Tests
 
