@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 DOC_URL = "https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md"
 COPY_TIP = "Tip: Use --copy to copy the advisory summary to your clipboard."
 UNKNOWN = "Not established; review advisory"
@@ -84,7 +84,36 @@ def select_runner(root, choice):
     raise AuditError("Composer not found. Use --runner ddev or provide an existing Composer executable/local composer.phar.")
 
 
+def check_ddev_running(root, timeout):
+    """Check the selected project without requesting container startup."""
+    instructions = (f"From the project root, run:\n  cd {shlex.quote(str(root))}\n"
+                    "  ddev start\nThen rerun Drupal Security Audit.")
+    try:
+        proc = subprocess.run(["ddev", "describe", "-j"], cwd=root,
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AuditError("Could not check DDEV status. Ensure Docker and DDEV are available.\n"
+                         + instructions) from exc
+    if proc.returncode != 0:
+        raise AuditError("Could not check DDEV status. Ensure Docker is running and check `ddev describe`.\n"
+                         + instructions)
+    try:
+        data = json.loads(proc.stdout)
+        raw = data.get("raw") if isinstance(data, dict) else None
+        status = raw.get("status") if isinstance(raw, dict) else None
+        if not isinstance(status, str) or not status.strip():
+            raise ValueError("missing project status")
+    except ValueError as exc:
+        raise AuditError("Could not read DDEV project status. Check `ddev describe`.\n"
+                         + instructions) from exc
+    if status.strip().lower() != "running":
+        raise AuditError(f"DDEV project is not ready (status: {clean(status)}).\n" + instructions)
+
+
 def run_audit(root, runner, timeout):
+    if runner == ["ddev", "composer"]:
+        check_ddev_running(root, min(timeout, 30))
     cmd = runner + ["--no-interaction", "--no-plugins", "--no-scripts", "--no-cache",
                     "audit", "--locked", "--format=json"]
     try:
@@ -821,7 +850,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, help='Report destination (default: timestamped .txt in project root)')
     parser.add_argument('--no-details', action='store_true', help='Skip optional OSV enrichment requests (report still includes available details)')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show detailed advisories in terminal as well as the report')
-    parser.add_argument('--timeout', type=int, default=180, help='Composer timeout in seconds')
+    parser.add_argument('--timeout', type=int, default=180, help='Composer timeout in seconds (DDEV preflight capped at 30 seconds)')
     parser.add_argument('--details-timeout', type=int, default=10, help='Per-OSV-request timeout in seconds')
     parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto', help='Terminal colors (default: auto; respects NO_COLOR)')
     parser.add_argument('--bump', action='store_true', help='Include Composer --bump-after-update in suggested update commands; never execute them')

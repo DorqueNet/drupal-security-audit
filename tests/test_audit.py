@@ -518,5 +518,84 @@ class AuditTests(unittest.TestCase):
         self.assertNotIn('--bump-after-update', summary)
 
 
+class DdevPreflightTests(unittest.TestCase):
+    @patch.object(audit.subprocess, 'run')
+    def test_running_project_proceeds_to_composer(self, run):
+        root = Path('/tmp/example project')
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, json.dumps({'raw': {'status': 'running'}}), ''),
+            subprocess.CompletedProcess([], 1, json.dumps(DATA), '')]
+        data, code, _, cmd = audit.run_audit(root, ['ddev', 'composer'], 180)
+        self.assertEqual(data, DATA)
+        self.assertEqual(code, 1)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[0].args[0], ['ddev', 'describe', '-j'])
+        self.assertEqual(run.call_args_list[0].kwargs['cwd'], root)
+        self.assertEqual(run.call_args_list[0].kwargs['timeout'], 30)
+        self.assertEqual(run.call_args_list[1].args[0], cmd)
+
+    @patch.object(audit.subprocess, 'run')
+    def test_nonrunning_projects_never_invoke_composer(self, run):
+        for status in ('stopped', 'paused', 'starting', 'unhealthy', 'unexpected'):
+            with self.subTest(status=status):
+                run.reset_mock()
+                run.return_value = subprocess.CompletedProcess([], 0, json.dumps({'raw': {'status': status}}), '')
+                with self.assertRaisesRegex(audit.AuditError, 'ddev start') as err:
+                    audit.run_audit(Path('/tmp/example project'), ['ddev', 'composer'], 10)
+                self.assertIn(status, str(err.exception))
+                self.assertIn("cd '/tmp/example project'", str(err.exception))
+                run.assert_called_once()
+
+    @patch.object(audit.subprocess, 'run')
+    def test_invalid_status_fails_closed(self, run):
+        for stdout in ('not JSON', '[]', '{}', '{"raw": []}', '{"raw": {"status": null}}'):
+            with self.subTest(stdout=stdout):
+                run.reset_mock()
+                run.return_value = subprocess.CompletedProcess([], 0, stdout, '')
+                with self.assertRaisesRegex(audit.AuditError, 'Could not read DDEV project status'):
+                    audit.run_audit(Path('.'), ['ddev', 'composer'], 10)
+                run.assert_called_once()
+
+    @patch.object(audit.subprocess, 'run')
+    def test_status_command_failure_and_timeout(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, '', 'Docker not running')
+        with self.assertRaisesRegex(audit.AuditError, 'Ensure Docker is running'):
+            audit.run_audit(Path('.'), ['ddev', 'composer'], 10)
+        run.assert_called_once()
+        for exc in (OSError('missing'), subprocess.TimeoutExpired('ddev', 10)):
+            run.reset_mock()
+            run.side_effect = exc
+            with self.assertRaisesRegex(audit.AuditError, 'Could not check DDEV status'):
+                audit.run_audit(Path('.'), ['ddev', 'composer'], 10)
+            run.assert_called_once()
+
+    @patch.object(audit.subprocess, 'run')
+    @patch.object(audit.shutil, 'which', return_value='/usr/bin/ddev')
+    def test_stopped_ddev_cli_no_reports(self, which, run):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / '.ddev').mkdir()
+            (root / '.ddev/config.yaml').write_text('name: example\n')
+            (root / 'composer.json').write_text(json.dumps(MANIFEST))
+            (root / 'composer.lock').write_text(json.dumps({'packages': [{'name': 'drupal/core', 'version': '11.1.0'}]}))
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({'raw': {'status': 'stopped'}}), '')
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(audit.main([str(root), '--no-details']), 2)
+            self.assertIn('ddev start', err.getvalue())
+            self.assertIn(audit.DOC_URL, err.getvalue())
+            self.assertEqual(list(root.glob('*.txt')), [])
+            self.assertEqual(list(root.glob('*.html')), [])
+            run.assert_called_once()
+
+    @patch.object(audit.subprocess, 'run')
+    def test_local_composer_skips_preflight(self, run):
+        for runner in (['composer'], ['php', 'composer.phar']):
+            run.reset_mock()
+            run.return_value = subprocess.CompletedProcess([], 0, '{"advisories": []}', '')
+            audit.run_audit(Path('.'), runner, 10)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][:len(runner)], runner)
+
+
 if __name__ == '__main__':
     unittest.main()

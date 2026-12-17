@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.5 (optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.6 (DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## Requirements
 
@@ -42,6 +42,17 @@ python3 drupal_security_audit.py /path/to/drupal-project --output ./security-rep
 
 Auto mode prefers DDEV when `.ddev/config.yaml` exists and DDEV is on PATH. Otherwise it uses a local `composer.phar` (if PHP is available) or host Composer. Explicit output paths are relative to your invoking directory. Both reports are generated for each successful audit response, including scans with findings. The default destination is the project root: a timestamped `.txt` file and `<Project Name> Detailed advisory report for the boss - YYYY-MM-DD.html`. The HTML uses the simple DDEV `name:` setting when available, or the project directory name. Same-day HTML reports get a numeric suffix instead of overwriting prior reports. `--output` sets the TXT path; HTML is saved alongside it. Existing files are never overwritten. To see all options, run `python3 drupal_security_audit.py --help`.
 
+## Start DDEV before auditing
+
+If you use DDEV, start the selected Drupal project first:
+
+```sh
+cd /path/to/drupal-project
+ddev start
+```
+
+Wait for startup to finish, then run the audit from the utility checkout (or use the project-level command below). With the DDEV runner, the utility checks `ddev describe -j` before invoking Composer. If the project is stopped, paused, starting, unhealthy, or its status cannot be verified, the audit exits with code 2 and instructions to start or check the project. No reports are created for that failed preflight. The utility does not request `ddev start` itself or switch to host Composer when this check fails. The status check is a point-in-time check, not a guarantee that the project remains running; DDEV may also run configured describe hooks or prepare its own configuration. Host Composer and local `composer.phar` do not need DDEV running.
+
 ## Optional DDEV project command
 
 From this tool's checkout, substitute the actual project directory below:
@@ -53,6 +64,7 @@ cp -n drupal_security_audit.py "$PROJECT/.ddev/security-audit/"
 cp -n ddev/security-audit "$PROJECT/.ddev/commands/host/"
 chmod +x "$PROJECT/.ddev/commands/host/security-audit"
 cd "$PROJECT"
+ddev start
 ddev security-audit
 ddev security-audit -v
 ddev security-audit --copy
@@ -68,7 +80,7 @@ The wrapper uses host Python and the project's containerized Composer. It does n
 DRUPAL SECURITY AUDIT
 ============================================================
 Report generated: 12/16/26 17:33 PST
-By Drupal Security Audit v0.1.5 — a DorqueNet tool
+By Drupal Security Audit v0.1.6 — a DorqueNet tool
 Project: /path/to/project
 
 ADVISORIES
@@ -160,7 +172,7 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 ## How it works
 
 1. Read the manifest and lock file, including dev dependencies; verify `drupal/core` is locked.
-2. Invoke `composer audit --locked --format=json` (with plugins, scripts, interaction, and cache disabled). Composer handles repository lookup and version constraints. Audit nonzero exit codes may be normal findings; the JSON is validated.
+2. If using DDEV, verify the project is running using `ddev describe -j`. Invoke `composer audit --locked --format=json` (with plugins, scripts, interaction, and cache disabled). Composer handles repository lookup and version constraints. Audit nonzero exit codes may be normal findings; the JSON is validated.
 3. Include ignored advisories when Composer returns them, deduplicate by package/advisory identity, and associate findings with locked versions.
 4. When a Drupal, GHSA, or CVE advisory ID is identifiable, retrieve its OSV record from `https://api.osv.dev/v1/vulns/<ID>` for descriptions and fixed-version boundaries. Enrichment is optional and best-effort, with a per-request timeout and an in-memory cache. If a GHSA lookup fails, try its CVE in OSV when available, then the public GitHub advisory API. Reviewed GitHub fallback can additionally supply explicit first-patched versions and numeric comparison ranges for the matching Composer package. Failed enrichment does not hide a finding.
 5. For each package, match applicable published fixed versions to the installed stable numeric version. Combine all returned advisories, select the lowest published same-major candidate at or above the applicable fixes that is outside every interpreted affected range, and preserve per-advisory boundaries in the detailed report. Missing, conflicting, unsupported or cross-major targets are marked for review. Never infer a fixed release solely from the upper bound of Composer's affected-version constraint.
@@ -174,7 +186,7 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 - Core-managed packages may remain constrained by `drupal/core-recommended` or another parent even if the explicit Symfony or targeted third-party command is valid. If updates cannot resolve a finding, inspect parent constraints with `composer why <package>` and, for a known fixed release, `composer why-not <package> <version>` (use the appropriate DDEV or local runner). A core update or a deliberate constraint change may be needed even when core has no advisory of its own. Abandoned-package `why` commands are diagnostic only; do not remove a required package without reviewing its parents. The tool never relaxes Composer security policy.
 - OSV may lag behind Drupal, omit records, or publish multiple branches. Version matching handles simple numeric stable releases (`major.minor.patch`), OSV ecosystem/semver events and reviewed GitHub explicit numeric comparisons, not general Composer constraint syntax. The combined target is a candidate covering the returned, interpretable advisories, not a solver result or guarantee of fixing all vulnerabilities. No automatic major-version changes, inferred fixed versions, or wildcard commands are suggested. Prereleases, unsupported ranges, missing records and incompatible published fixes may have no established target. The detailed report still lists each advisory and any known fix. No HTML scraping or RSS time window is used.
 - Composer may transmit package names/versions to configured repositories during the audit; OSV and GitHub lookups send advisory IDs. Reports contain project paths and dependency details and may include Composer diagnostics; inspect before sharing and avoid committing them unintentionally.
-- The current tests use synthetic/mocked Composer and OSV responses. Live Composer/DDEV and live network integration have not been verified in the development environment. An external Beargoyles test of v0.1.1 successfully returned advisory data, but many OSV lookups returned 404. The first external test encountered non-JSON DDEV startup output; ensure DDEV is running before auditing. Version 0.1.3 does not change startup handling. Version 0.1.4 report generation, version selection and clipboard integration are tested with synthetic fixtures and mocked subprocesses; live validation of the new targets and native clipboard behavior is still pending. GitHub fallback is subject to rate limits and may also return unavailable records. The v0.1.5 bump option is covered by command-generation and mocked CLI regression tests; actual Composer bump execution is not tested by this utility. Dependency labels reflect explicit manifest and lock-file require edges, not a full Composer solver or remediation prediction. Test on a disposable project before using in CI.
+- The current tests use synthetic/mocked Composer and OSV responses. Live Composer/DDEV and live network integration have not been verified in the development environment. An external Beargoyles test of v0.1.1 successfully returned advisory data, but many OSV lookups returned 404. The first external test encountered non-JSON DDEV startup output. Version 0.1.6 adds a readiness check tested with mocked DDEV responses; live preflight behavior still needs verification. Version 0.1.4 report generation, version selection and clipboard integration are tested with synthetic fixtures and mocked subprocesses; live validation of the new targets and native clipboard behavior is still pending. GitHub fallback is subject to rate limits and may also return unavailable records. The v0.1.5 bump option is covered by command-generation and mocked CLI regression tests; actual Composer bump execution is not tested by this utility. Dependency labels reflect explicit manifest and lock-file require edges, not a full Composer solver or remediation prediction. Test on a disposable project before using in CI.
 
 ## Exit codes
 
@@ -202,6 +214,7 @@ No testing dependencies required. The CI workflow runs the tests on multiple Pyt
 - [Composer audit command](https://getcomposer.org/doc/03-cli.md#audit)
 - [Updating Drupal core with Composer](https://www.drupal.org/docs/updating-drupal/updating-drupal-core-via-composer)
 - [Updating modules and themes with Composer](https://www.drupal.org/docs/updating-drupal/updating-modules-and-themes-using-composer)
+- [DDEV command reference](https://docs.ddev.com/en/stable/users/usage/commands/)
 - [DDEV custom commands](https://docs.ddev.com/en/stable/users/extend/custom-commands/)
 
 ## License
