@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 DOC_URL = "https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md"
 COPY_TIP = "Tip: Use --copy to copy the advisory summary to your clipboard."
 UNKNOWN = "Not established; review advisory"
@@ -662,15 +662,7 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
                   *[shlex.join(runner + ['why', name]) for name in abandoned]]
     if not step:
         lines += ['', 'No update or investigation commands generated.']
-    lines += ['', 'VALIDATION', RULE,
-              ('  [ ] Review composer.json and composer.lock changes.' if bump and plans
-               else '  [ ] Review composer.lock changes.'),
-              '  [ ] Run database updates and rebuild caches as needed.',
-              '  [ ] Run project tests.',
-              '  [ ] Verify remaining security advisories:',
-              '      ' + audit_command,
-              '  [ ] Rerun Drupal Security Audit.',
-              '', 'REPORT', RULE]
+    lines += ['', 'REPORT', RULE]
     if output is not None:
         lines += ['Detailed advisory report saved to:', str(output)]
     else:
@@ -745,7 +737,7 @@ def terminal_color(text, mode='auto', stream=None):
             body = paint(body, '32')
         elif in_commands or body.lstrip().startswith(('ddev composer audit ', 'composer audit ', 'php composer.phar audit ', '  ✓')):
             body = paint(body, '32')
-        elif body in (FRAME, RULE, 'DRUPAL SECURITY AUDIT', 'ADVISORIES', 'REMEDIATION', 'VALIDATION', 'REPORT', 'DETAILED ADVISORIES'):
+        elif body in (FRAME, RULE, 'DRUPAL SECURITY AUDIT', 'ADVISORIES', 'REMEDIATION', 'REPORT', 'DETAILED ADVISORIES'):
             body = paint(body, '35;1')
         elif re.match(r'^(CORE|CONTRIB|SYMFONY|OTHER PACKAGES|ABANDONED PACKAGES) \(\d+\)$|^\d+ — ', body):
             body = paint(body, '1')

@@ -295,9 +295,11 @@ class AuditTests(unittest.TestCase):
         text = audit.report(Path('.'), PACKAGES, rows, plans, dict(DATA, abandoned={'vendor/old': None}),
                             ['composer', 'audit'], 1, '\x1b[31mexample\x1b[0m', [], [], False, ['composer'])
         headings = ['ADVISORIES\n', 'CORE (1)', 'CONTRIB (1)', 'SYMFONY (0)', 'OTHER PACKAGES (1)',
-                    'ABANDONED PACKAGES (1)', 'COMPOSER DIAGNOSTICS', 'REMEDIATION', 'VALIDATION', 'REPORT\n', 'DETAILED ADVISORIES']
+                    'ABANDONED PACKAGES (1)', 'COMPOSER DIAGNOSTICS', 'REMEDIATION', 'REPORT\n', 'DETAILED ADVISORIES']
         offsets = [text.index(h) for h in headings]
         self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn('\nVALIDATION\n', text)
+        self.assertNotIn('  [ ] Run project tests.', text)
         self.assertEqual(text.count('Report generated:'), 1)
         self.assertIn('CORE (1)', text)
         self.assertIn('CONTRIB (1)', text)
@@ -328,7 +330,7 @@ class AuditTests(unittest.TestCase):
         plans = audit.commands(rows, PACKAGES, ['ddev', 'composer'])
         summary, detailed = audit.report_sections(Path('.'), PACKAGES, rows, plans, DATA,
             ['ddev', 'composer', 'audit'], 1, '', [], ['Synthetic lookup failed'], True, ['ddev', 'composer'])
-        block = summary.split('REMEDIATION\n')[1].split('VALIDATION\n')[0]
+        block = summary.split('REMEDIATION\n')[1].split('REPORT\n')[0]
         for _, preview, update in plans:
             self.assertNotIn(preview, summary)
             self.assertIn(update + '\n', block)
@@ -617,7 +619,8 @@ class AuditTests(unittest.TestCase):
             boss = next((root / 'security-audit').glob('*.html')).read_text()
             for report in (text, out.getvalue()):
                 self.assertIn('Bump enabled:', report)
-                self.assertIn('Review composer.json and composer.lock changes.', report)
+                self.assertNotIn('\nVALIDATION\n', report)
+                self.assertNotIn('  [ ] Review composer.json and composer.lock changes.', report)
                 updates = [line for line in report.splitlines() if line.startswith('ddev composer update ')]
                 self.assertEqual(len(updates), 3)
                 self.assertTrue(all(line.endswith('--bump-after-update') for line in updates))
