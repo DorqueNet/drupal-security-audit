@@ -8,3 +8,4 @@ drupal-security-audit-*.txt
 # Local provenance records; keep only the public directory guide.
 /docs/provenance/*
 !/docs/provenance/README.md
+/security-audit/

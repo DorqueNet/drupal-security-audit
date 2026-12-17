@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.6 (DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.7 (gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## See it in action
 
@@ -50,7 +50,7 @@ python3 drupal_security_audit.py /path/to/drupal-project --runner composer --no-
 python3 drupal_security_audit.py /path/to/drupal-project --output ./security-report.txt
 ```
 
-Auto mode prefers DDEV when `.ddev/config.yaml` exists and DDEV is on PATH. Otherwise it uses a local `composer.phar` (if PHP is available) or host Composer. Explicit output paths are relative to your invoking directory. Both reports are generated for each successful audit response, including scans with findings. The default destination is the project root: a timestamped `.txt` file and `<Project Name> Detailed advisory report for the boss - YYYY-MM-DD.html`. The HTML uses the simple DDEV `name:` setting when available, or the project directory name. Same-day HTML reports get a numeric suffix instead of overwriting prior reports. `--output` sets the TXT path; HTML is saved alongside it. Existing files are never overwritten. To see all options, run `python3 drupal_security_audit.py --help`.
+Auto mode prefers DDEV when `.ddev/config.yaml` exists and DDEV is on PATH. Otherwise it uses a local `composer.phar` (if PHP is available) or host Composer. Explicit output paths are relative to your invoking directory. Both reports are generated for each successful audit response, including scans with findings. The default destination is `security-audit/` inside the project root: a timestamped `.txt` file and `<Project Name> Detailed advisory report for the boss - YYYY-MM-DD.html`. The HTML uses the simple DDEV `name:` setting when available, or the project directory name. Same-day HTML reports get a numeric suffix instead of overwriting prior reports. `--output` sets the TXT path; HTML is saved alongside it. Existing reports are never overwritten. The default directory is created after a successful Composer audit, with its own `.gitignore` containing `*` so new files are ignored, without editing the project's root `.gitignore`. If the directory already has a `.gitignore`, it is preserved; a final `*` rule is required or the tool exits with instructions. Explicit `--output` paths bypass this protection; choose an existing destination and check its ignore rules yourself. Git ignore rules do not hide already tracked files or prevent force-adding reports. Keep the directory outside the public web root and review reports before sharing. Existing reports at the project root are not moved automatically. To see all options, run `python3 drupal_security_audit.py --help`.
 
 ## Start DDEV before auditing
 
@@ -190,6 +190,7 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 
 ## Important limitations
 
+- Development and prerelease versions: findings depend on the versions and advisory ranges Composer matches. The utility does not discard returned advisories for development versions, but does not calculate exact fix targets for them. If an expected advisory is absent, compare `ddev composer --no-interaction --no-plugins --no-scripts --no-cache audit --locked --format=json` against the report and review the upstream advisory's affected versions and locked source reference.
 - The scan is of Composer's **lock file**, not deployed or enabled code. It includes disabled modules and dev dependencies; manually installed code, custom code, and site configuration are not audited. A module may have several submodules but is identified by its Composer project name.
 - Advisory coverage depends on configured repositories, availability, Composer policy, and upstream data. The tool warns when Drupal's repository is not explicitly listed, when known audit diagnostics indicate incomplete coverage, or when Composer returns ignored advisories. It cannot detect every missing repository or policy suppression. No findings does not mean the project is secure. End-of-life versions, PSAs, custom vulnerabilities, and unsupported-project notices without a matching Composer advisory may require separate review.
 - Generated commands are candidates, not proof of remediation. Composer may be constrained to a vulnerable release; some advisories require removal, configuration changes, or a major upgrade. Read the upstream solution, preview, review the lock diff, run normal database updates and tests, then audit again. `--with-all-dependencies` can update additional dependencies.
