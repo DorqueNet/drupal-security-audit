@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -68,6 +69,42 @@ class AuditTests(unittest.TestCase):
             with self.assertRaises(audit.AuditError):
                 audit.default_report_directory(root)
             self.assertEqual(marker.read_text(), '*.txt\n')
+
+    @patch.object(audit.subprocess, 'run')
+    def test_constraint_previews_group_core_and_keep_only_successes(self, run):
+        rows = known_rows(audit.findings(DATA, PACKAGES), PACKAGES)
+        plans = audit.commands(rows, PACKAGES, ['ddev', 'composer'], bump=True)
+        run.side_effect = [
+            subprocess.CompletedProcess([], 2, '', 'Root composer.json requires core ~11.0.0'),
+            subprocess.CompletedProcess([], 0, '', 'Lock file operations'),
+            subprocess.TimeoutExpired('composer', 10),
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            accepted, checks = audit.check_update_plans(Path('.'), ['ddev', 'composer'], plans, 10)
+        self.assertEqual(accepted, [plans[1]])
+        self.assertEqual(checks['drupal/core'][0], 'Preview failed')
+        self.assertEqual(checks['drupal/core-recommended'][0], 'Preview failed')
+        self.assertEqual(checks['vendor/library'][0], 'Preview unavailable')
+        self.assertIn('Root composer.json', checks['drupal/core'][2])
+        for call in run.call_args_list:
+            args = call.args[0]
+            self.assertIn('--dry-run', args)
+            self.assertIn('--no-install', args)
+            self.assertIn('--no-plugins', args)
+            self.assertIn('--no-scripts', args)
+            self.assertNotIn('--bump-after-update', args)
+        self.assertIn('drupal/core-recommended:11.1.1', run.call_args_list[0].args[0])
+        targets = audit.combined_targets(rows, PACKAGES)
+        summary, _ = audit.report_sections(Path('.'), PACKAGES, rows, accepted, DATA,
+            ['ddev', 'composer', 'audit'], 1, '', [], [], True, ['ddev', 'composer'],
+            targets=targets, checks=checks)
+        self.assertIn('published fix; preview failed', summary)
+        self.assertIn('why-not drupal/core 11.1.1 --locked', summary)
+        self.assertIn('Root composer.json', summary)
+        self.assertNotIn(plans[0][2] + '\n', summary)
+        html = audit.html_report('Demo', datetime.now(), PACKAGES, rows, targets, [], checks=checks)
+        self.assertIn('published fix; preview failed', html)
+        self.assertIn('dependency investigation', html)
 
     def test_empty_php_array(self):
         self.assertEqual(audit.findings({'advisories': []}, PACKAGES), [])
@@ -155,6 +192,59 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(audit.main([str(root), '--no-details']), 0)
                 run.return_value = ({'advisories': [], 'unreachable-repositories': ['example']}, 0, '', ['composer', 'audit'])
                 self.assertEqual(audit.main([str(root), '--no-details']), 2)
+
+    @patch.object(audit, 'run_audit')
+    @patch.object(audit, 'select_runner', return_value=['ddev', 'composer'])
+    def test_findings_ok_only_changes_completed_findings(self, runner, run):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'composer.json').write_text(json.dumps(MANIFEST))
+            (root / 'composer.lock').write_text(json.dumps({'packages': [
+                dict(v, name=k) for k, v in PACKAGES.items()]}))
+            args = [str(root), '--no-details', '--findings-ok']
+            run.return_value = (DATA, 1, '', ['ddev', 'composer', 'audit'])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(audit.main(args), 0)
+            self.assertIn('findings detected', out.getvalue())
+            self.assertIn('Exit 0 in findings-ok mode', out.getvalue())
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(audit.main(args + ['--strict-exit-code']), 1)
+                run.return_value = ({'advisories': [], 'unreachable-repositories': ['example']},
+                                    0, '', ['ddev', 'composer', 'audit'])
+                self.assertEqual(audit.main(args), 2)
+            run.side_effect = audit.AuditError('mock failure')
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(audit.main(args), 2)
+
+    @unittest.skipUnless(shutil.which('git') and shutil.which('bash'), 'Git and Bash required')
+    def test_local_ddev_install_excludes_files_without_changing_project_ignore(self):
+        installer = Path(audit.__file__).resolve().parent / 'ddev/install-local'
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (root / '.ddev').mkdir()
+            (root / '.ddev/config.yaml').write_text('name: example\n')
+            (root / 'composer.json').write_text('{}')
+            (root / 'composer.lock').write_text('{}')
+            (root / '.gitignore').write_text('vendor/\n')
+            command = ['bash', str(installer), str(root)]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            script = root / '.ddev/security-audit/drupal_security_audit.py'
+            wrapper = root / '.ddev/commands/host/security-audit'
+            self.assertTrue(script.is_file())
+            self.assertIn('--findings-ok', wrapper.read_text())
+            self.assertEqual((root / '.gitignore').read_text(), 'vendor/\n')
+            for path in (script, wrapper, root / 'security-audit/report.txt'):
+                subprocess.run(['git', '-C', str(root), 'check-ignore', '-q', str(path)], check=True)
+            script.write_text('local copy')
+            before = (root / '.git/info/exclude').read_bytes()
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            self.assertEqual(script.read_text(), 'local copy')
+            self.assertEqual((root / '.git/info/exclude').read_bytes(), before)
+            subprocess.run(['git', '-C', str(root), 'add', '-f', str(script)], check=True)
+            failed = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 2)
+            self.assertIn('Already tracked', failed.stderr)
 
     def test_wrong_project(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Install the project-local DDEV command without changing tracked ignore files.
+set -euo pipefail
+if [[ $# -ne 1 ]]; then
+    echo "Usage: bash ddev/install-local /path/to/drupal-project" >&2
+    exit 2
+fi
+source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$1"
+project="$(pwd -P)"
+git_root="$(git rev-parse --show-toplevel)"
+if [[ "$(cd "$git_root" && pwd -P)" != "$project" ]]; then
+    echo "For automatic exclusions, select a Drupal project that is also the Git repository root." >&2
+    exit 2
+fi
+if [[ ! -f composer.json || ! -f composer.lock || ! -f .ddev/config.yaml ]]; then
+    echo "Expected composer.json, composer.lock and .ddev/config.yaml in the project root." >&2
+    exit 2
+fi
+paths=(.ddev/security-audit/ .ddev/commands/host/security-audit security-audit/)
+for path in "${paths[@]}"; do
+    if [[ -n "$(git ls-files -- "$path")" ]]; then
+        echo "Already tracked: $path. Review the existing tracked files before local installation." >&2
+        exit 2
+    fi
+done
+exclude="$(git rev-parse --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"
+touch "$exclude"
+for path in "${paths[@]}"; do
+    rule="/$path"
+    if ! grep -Fxq -- "$rule" "$exclude"; then
+        printf '\n%s\n' "$rule" >> "$exclude"
+    fi
+done
+# Higher-priority project ignore rules may override info/exclude.
+for path in .ddev/security-audit/drupal_security_audit.py .ddev/commands/host/security-audit security-audit/example.txt; do
+    if ! git check-ignore -q -- "$path"; then
+        echo "Not ignored: $path. Review existing project ignore rules before installation." >&2
+        exit 2
+    fi
+done
+mkdir -p .ddev/commands/host .ddev/security-audit
+if [[ ! -e .ddev/security-audit/drupal_security_audit.py && ! -L .ddev/security-audit/drupal_security_audit.py ]]; then
+    cp "$source_root/drupal_security_audit.py" .ddev/security-audit/
+else
+    echo "Existing Python script preserved; review and replace intentionally to upgrade."
+fi
+if [[ ! -e .ddev/commands/host/security-audit && ! -L .ddev/commands/host/security-audit ]]; then
+    cp "$source_root/ddev/security-audit" .ddev/commands/host/
+    chmod +x .ddev/commands/host/security-audit
+else
+    echo "Existing DDEV command preserved; review and replace intentionally to upgrade."
+fi
+echo "Local Git exclusions configured in $exclude."
+echo "DDEV command ready when the project is running: ddev security-audit"

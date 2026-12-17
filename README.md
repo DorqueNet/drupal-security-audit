@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.7 (gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.8 (optional Composer constraint previews, gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## See it in action
 
@@ -65,23 +65,44 @@ Wait for startup to finish, then run the audit from the utility checkout (or use
 
 ## Optional DDEV project command
 
-From this tool's checkout, substitute the actual project directory below:
+From this tool's checkout, install the command locally in a Drupal project that is also the Git repository root:
 
 ```sh
 PROJECT=/path/to/drupal-project
-mkdir -p "$PROJECT/.ddev/commands/host" "$PROJECT/.ddev/security-audit"
-cp -n drupal_security_audit.py "$PROJECT/.ddev/security-audit/"
-cp -n ddev/security-audit "$PROJECT/.ddev/commands/host/"
-chmod +x "$PROJECT/.ddev/commands/host/security-audit"
+bash ddev/install-local "$PROJECT"
 cd "$PROJECT"
 ddev start
 ddev security-audit
 ddev security-audit -v
 ddev security-audit --copy
 ddev security-audit --bump
+ddev security-audit --check-constraints
 ```
 
-The wrapper uses host Python and the project's containerized Composer. It does not install Python in a container or create a global DDEV command. Review existing files before installing; `cp -n` avoids replacing them. The wrapper and Python file can be committed to the Drupal project or kept local. To upgrade the copied utility, review and replace both files intentionally. Remove the two copied files to uninstall. You may also just run the CLI with `--runner ddev` from the utility checkout.
+The installer adds the following repository-local ignore rules to Git's `info/exclude` file before copying the utility:
+
+```gitignore
+/.ddev/security-audit/
+/.ddev/commands/host/security-audit
+/security-audit/
+```
+
+This keeps the local installation and default reports out of team commits without modifying the project's tracked `.gitignore`. The installer refuses to proceed if those paths already contain tracked files or existing ignore rules override the exclusions. It does not overwrite existing installed files. Git worktrees may share the local exclusions. For a nested Composer project, add equivalent paths relative to the Git root to your local exclude file manually before copying the files. Git ignore rules cannot protect already tracked files or prevent a deliberate force-add.
+
+The wrapper uses host Python and the project's containerized Composer. It does not install Python in a container or create a global DDEV command. To upgrade an existing local installation, run the installer to establish exclusions, then review and intentionally replace **both** copied files from the utility checkout:
+
+```sh
+PROJECT=/path/to/drupal-project
+bash ddev/install-local "$PROJECT"
+# After reviewing the existing local copies:
+cp drupal_security_audit.py "$PROJECT/.ddev/security-audit/"
+cp ddev/security-audit "$PROJECT/.ddev/commands/host/"
+chmod +x "$PROJECT/.ddev/commands/host/security-audit"
+```
+
+Remove the two copied files to uninstall; the local exclude rules may be left in place or removed manually. You may also run the CLI directly with `--runner ddev` from the utility checkout.
+
+By default, the DDEV wrapper returns exit 0 for a completed audit with findings and prints an explicit completion message. This avoids DDEV's misleading generic command-failure message. Operational errors and incomplete coverage remain nonzero. Use `ddev security-audit --strict-exit-code` for CI or other automation that must fail on findings; DDEV may then print its generic nonzero-exit message.
 
 ## Example output (synthetic, shortened)
 
@@ -171,6 +192,19 @@ This uses Composer 2.8+'s native `--bump-after-update` option. After a successfu
 
 Bumping can also raise minimums for unrelated root requirements, including `require-dev`, not just the packages named in the update command. Review both `composer.json` and `composer.lock` after running a recommended command, then rerun the audit. To preview the update, append `--dry-run`. To preview eligible constraint changes for the currently installed packages separately, use `ddev composer bump --dry-run` (or the corresponding local Composer runner). Avoid indiscriminate bumping for reusable libraries, where narrowing supported dependency ranges may affect consumers. See [Composer bump](https://getcomposer.org/doc/03-cli.md#bump) and [Composer update](https://getcomposer.org/doc/03-cli.md#update-u-upgrade).
 
+## Check dependency constraints before updating
+
+Use `--check-constraints` to ask Composer to preview each generated update group, including the coordinated Drupal core packages:
+
+```sh
+python3 drupal_security_audit.py /path/to/drupal-project --check-constraints
+ddev security-audit --check-constraints
+```
+
+The default remains a fast audit without solver previews. The optional mode uses Composer's exact-version partial update with `--dry-run --no-install --no-audit`, disables plugins, scripts, interaction and cache, and omits bumping. It does not intentionally modify the manifest, lock file or installed packages, or disable security blocking. It may contact package repositories and take up to `--timeout` seconds per group. Each group is simulated independently against the current lock file, not as a sequence of applied updates. Re-audit after actual changes.
+
+A failed or unavailable preview suppresses the corresponding executable update recommendation while retaining the published security-fix candidate, root constraints where available, Composer diagnostics in the terminal and technical report, and suggested `composer why-not <package> <version> --locked` commands. The management report and QA matrix distinguish failed or unavailable previews from successful ones. A failure may reflect dependency constraints, security policy, platform requirements, network access or another operational error. A successful preview is not proof of a successful deployment. Composer plugins are disabled in previews, so real updates may behave differently. Reports can contain sensitive diagnostic data; review before sharing.
+
 ## HTML report for the boss
 
 Open the generated HTML in any modern browser. It includes an overview, advisory counts and distribution, the same four advisory groups, every affected package and its current/recommended version, advisory names, severity and upstream links, ordered remediation, and a QA target-version matrix. It deliberately excludes the abandoned-package maintenance section and technical Composer commands. It uses inline CSS, a print stylesheet, escaped text and validated HTTP(S) links; no JavaScript, external assets, fonts, or packages are required. Print from your browser to save a PDF if desired. Reports contain potentially sensitive dependency details; review before sharing.
@@ -186,7 +220,7 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 3. Include ignored advisories when Composer returns them, deduplicate by package/advisory identity, and associate findings with locked versions.
 4. When a Drupal, GHSA, or CVE advisory ID is identifiable, retrieve its OSV record from `https://api.osv.dev/v1/vulns/<ID>` for descriptions and fixed-version boundaries. Enrichment is optional and best-effort, with a per-request timeout and an in-memory cache. If a GHSA lookup fails, try its CVE in OSV when available, then the public GitHub advisory API. Reviewed GitHub fallback can additionally supply explicit first-patched versions and numeric comparison ranges for the matching Composer package. Failed enrichment does not hide a finding.
 5. For each package, match applicable published fixed versions to the installed stable numeric version. Combine all returned advisories, select the lowest published same-major candidate at or above the applicable fixes that is outside every interpreted affected range, and preserve per-advisory boundaries in the detailed report. Missing, conflicting, unsupported or cross-major targets are marked for review. Never infer a fixed release solely from the upper bound of Composer's affected-version constraint.
-6. Generate ordered exact-version candidate update and dependency investigation commands, print a terminal summary, and write both reports. Optionally copy the summary to the host clipboard. Never execute updates, database commands, or install packages.
+6. Generate ordered exact-version candidate update and dependency investigation commands, print a terminal summary, and write both reports. Optionally copy the summary to the host clipboard. Never apply updates, run database commands, or install packages. Optional constraint checks run simulated updates only.
 
 ## Important limitations
 
@@ -207,6 +241,8 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 | 1 | Advisory or other Composer policy finding, including ignored advisories returned by Composer |
 | 2 | Operational failure or detected incomplete coverage; a report is written for coverage warnings when usable JSON exists |
 | 130 | Interrupted by user |
+
+Direct Python invocation defaults to strict exit codes, as listed above. The DDEV custom command defaults to `--findings-ok`, which changes only the completed-findings exit code from 1 to 0. Use `--strict-exit-code` to restore the table behavior. Coverage or operational failures are never converted to success by this option. The flag does not change the audit results or report content.
 
 ## Tests
 
