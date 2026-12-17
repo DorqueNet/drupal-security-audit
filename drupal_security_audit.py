@@ -18,14 +18,14 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-VERSION = "0.1.4"
-DOC_URL = "https://github.com/DorqueNet"
+VERSION = "0.1.5"
+DOC_URL = "https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md"
 COPY_TIP = "Tip: Use --copy to copy the advisory summary to your clipboard."
 UNKNOWN = "Not established; review advisory"
 RULE = "-" * 60
 FRAME = "=" * 60
 COMMAND_BORDER = "+" + "=" * 58 + "+"
-README_NOTICE = "Please review README.md to align usage and expectations."
+README_NOTICE = "Please review the README to align usage and expectations:\n" + DOC_URL
 SA = re.compile(r"\b(?:SA|DRUPAL)-(CORE|CONTRIB)-(\d{4})-(\d+)\b", re.I)
 PACKAGE = re.compile(r"[a-z0-9_.-]+/[a-z0-9_.-]+", re.ASCII)
 CORE = {"drupal/core", "drupal/core-recommended", "drupal/core-composer-scaffold",
@@ -253,7 +253,7 @@ def package_group(name):
     return 'Other packages'
 
 
-def commands(rows, packages, runner, manifest=None, targets=None):
+def commands(rows, packages, runner, manifest=None, targets=None, bump=False):
     """Generate exact-version candidates only when all reported fixes are known."""
     targets = combined_targets(rows, packages) if targets is None else targets
     names = set(targets)
@@ -281,6 +281,8 @@ def commands(rows, packages, runner, manifest=None, targets=None):
     result = []
     for label, specs in groups:
         base = runner + ['update', *specs, '--with-all-dependencies']
+        if bump:
+            base.append('--bump-after-update')
         result.append((label, shlex.join(base + ['--dry-run']), shlex.join(base)))
     return result
 
@@ -479,7 +481,7 @@ def advisory_name(item):
     return str(title or 'Advisory title unavailable')
 
 
-def report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None, output=None, boss_output=None, targets=None, generated=None):
+def report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None, output=None, boss_output=None, targets=None, generated=None, bump=False):
     manifest = manifest or {}
     targets = combined_targets(rows, packages) if targets is None else targets
     generated = generated or datetime.now().astimezone()
@@ -537,6 +539,8 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
         lines += ['', 'COMPOSER DIAGNOSTICS', stderr]
     lines += ['', 'REMEDIATION', RULE, 'Run commands from the project root, in the order below.',
               'Append --dry-run to preview changes. Re-audit after each update; skip resolved findings.']
+    if bump and plans:
+        lines.append('Bump enabled: updates also raise eligible minimum requirements in composer.json.')
     grouped = {}
     for label, _, update in plans:
         heading = 'Drupal contrib' if label.startswith('drupal/') else label
@@ -575,7 +579,8 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
     if not step:
         lines += ['', 'No update or investigation commands generated.']
     lines += ['', 'VALIDATION', RULE,
-              '  [ ] Review composer.lock changes.',
+              ('  [ ] Review composer.json and composer.lock changes.' if bump and plans
+               else '  [ ] Review composer.lock changes.'),
               '  [ ] Run database updates and rebuild caches as needed.',
               '  [ ] Run project tests.',
               '  [ ] Verify remaining security advisories:',
@@ -634,8 +639,8 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
     return clean('\n'.join(lines)).rstrip() + '\n', clean('\n'.join(detailed)).rstrip() + '\n'
 
 
-def report(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None):
-    summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest)
+def report(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None, bump=False):
+    summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest, bump=bump)
     return summary + '\n' + detailed
 
 
@@ -662,7 +667,7 @@ def terminal_color(text, mode='auto', stream=None):
             body = paint(body, '1')
         elif re.fullmatch(r'  [1-9]\d* security advisor(?:y|ies)', body) or body.startswith(('!', 'COVERAGE / POLICY WARNINGS', 'COMPOSER DIAGNOSTICS', 'OTHER COMPOSER FINDINGS')) or ' composer why ' in ' ' + body or body.startswith('php composer.phar why '):
             body = paint(body, '33')
-        elif body.startswith(('Report generated:', 'By Drupal Security Audit', 'Project:', '    https://', '    Installed version:', '    Current:', 'Please review README.md', 'Tip: Use --copy')):
+        elif body.startswith(('Report generated:', 'By Drupal Security Audit', 'Project:', '    https://', '    Installed version:', '    Current:', 'Please review the README', DOC_URL, 'Tip: Use --copy')):
             body = paint(body, '2')
         elif body.startswith('  • '):
             body = re.sub(r'(?<= — )(Highly critical|Critical)(?=\s*(?:\[|$))', lambda m: paint(m.group(), '31;1'), body)
@@ -693,7 +698,7 @@ def boss_path(directory, name, generated):
     return path
 
 
-def html_report(name, generated, packages, rows, targets, coverage, data=None):
+def html_report(name, generated, packages, rows, targets, coverage, data=None, bump=False):
     """Self-contained, printable management report; all upstream text is escaped."""
     def e(value):
         return html.escape(clean(value), quote=True)
@@ -723,7 +728,7 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None):
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
              f'<title>Security Advisory Report — {e(name)}</title>', '''<style>
 :root{color-scheme:light;--purple:#634395;--ink:#242139;--muted:#625e70;--line:#e4e0ea;--red:#a5263d;--green:#18734c;--amber:#875719}
-*{box-sizing:border-box}body{margin:0;background:#f2eff6;color:var(--ink);font:15px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:960px;margin:36px auto;background:white;border:1px solid var(--line);border-radius:16px;overflow:hidden}header{margin:0 40px;padding:32px 0 20px;background:white;color:var(--purple);border-bottom:2px solid var(--purple)}h1{font-size:32px;margin:0 0 4px;line-height:1.15}header h2{color:var(--ink);font-size:24px;margin:6px 0}header p{margin:8px 0 0;color:var(--muted)}.content{padding:24px 40px 34px}h2{font-size:23px;color:var(--purple);margin:28px 0 10px}h3{font-size:18px;margin:22px 0 8px}h4{font-size:16px;margin:0 0 10px}p{margin:8px 0}.muted,small{color:var(--muted)}.status{font-weight:700}.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.stat{border:1px solid var(--line);border-radius:9px;padding:16px}.num{font-size:29px;line-height:1.2;font-weight:750;color:var(--purple)}.critical{color:var(--red)}.target{color:var(--green);font-weight:700}.unknown{color:var(--amber)}.barrow{display:grid;grid-template-columns:minmax(140px,1fr) 2fr 38px;gap:12px;align-items:center;margin:8px 0}.track{height:10px;background:#eeeaf2;border-radius:8px;overflow:hidden}.bar{height:100%;background:var(--purple)}.package{border:1px solid var(--line);border-radius:9px;padding:16px;margin:10px 0;overflow-wrap:anywhere}.versions{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px;background:#f8f6fa;border-radius:6px}.versions strong{display:block;font-size:18px}.advisory{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}.severity{font-size:13px;font-weight:700}.high{color:#a04522}.medium,.moderate{color:var(--amber)}a{color:#58358e;text-decoration:underline;text-underline-offset:2px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}th{background:#f3eff7}ol{padding-left:24px}li{margin:8px 0}footer{border-top:3px solid var(--purple);padding:18px 40px;display:flex;justify-content:space-between;color:var(--purple);font-weight:650}.about{border-top:1px solid var(--line);margin-top:26px;padding-top:14px;font-size:13px;color:var(--muted)}
+*{box-sizing:border-box}body{margin:0;background:#f2eff6;color:var(--ink);font:15px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:960px;margin:36px auto;background:white;border:1px solid var(--line);border-radius:16px;overflow:hidden}header{margin:0 40px;padding:32px 0 20px;background:white;color:var(--purple);border-bottom:2px solid var(--purple)}h1{font-size:32px;margin:0 0 4px;line-height:1.15}header h2{color:var(--ink);font-size:24px;margin:6px 0}header p{margin:8px 0 0;color:var(--muted)}.content{padding:24px 40px 34px}h2{font-size:23px;color:var(--purple);margin:28px 0 10px}h3{font-size:18px;margin:22px 0 8px}h4{font-size:16px;margin:0 0 10px}p{margin:8px 0}.muted,small{color:var(--muted)}.status{font-weight:700}.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0}.stat{border:1px solid var(--line);border-radius:9px;padding:16px}.num{font-size:29px;line-height:1.2;font-weight:750;color:var(--purple)}.critical{color:var(--red)}.target{color:var(--green);font-weight:700}.unknown{color:var(--amber)}.barrow{display:grid;grid-template-columns:minmax(140px,1fr) 2fr 38px;gap:12px;align-items:center;margin:8px 0}.track{height:10px;background:#eeeaf2;border-radius:8px;overflow:hidden}.bar{height:100%;background:var(--purple)}.package{border:1px solid var(--line);border-radius:9px;padding:16px;margin:10px 0;overflow-wrap:anywhere}.versions{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px;background:#f8f6fa;border-radius:6px}.versions strong{display:block;font-size:18px}.advisory{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}.severity{font-size:13px;font-weight:700}.high{color:#a04522}.medium,.moderate{color:var(--amber)}a{color:#58358e;text-decoration:underline;text-underline-offset:2px}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}th{background:#f3eff7}ol{padding-left:24px}li{margin:8px 0}footer{border-top:3px solid var(--purple);padding:18px 40px;display:flex;justify-content:space-between;color:var(--purple);font-weight:650}.about{overflow-wrap:anywhere;border-top:1px solid var(--line);margin-top:26px;padding-top:14px;font-size:13px;color:var(--muted)}
 @media(max-width:600px){main{margin:0;border:0;border-radius:0}header{margin:0 20px;padding:24px 0 16px}.content,footer{padding:20px}.barrow{grid-template-columns:1fr 1fr 28px}.versions{grid-template-columns:1fr}h1{font-size:26px}table{font-size:12px}}
 @media print{body{background:white}main{margin:0;border:0;border-radius:0;max-width:none}header,.content,footer{padding:18px 0}header{margin:0;background:white;color:var(--purple);border-bottom:2px solid var(--purple)}header h2{color:var(--ink)}header p{color:var(--muted)}.package,.stat,.advisory,tr{break-inside:avoid}h2,h3,h4{break-after:avoid}thead{display:table-header-group}.track,.bar,.versions{print-color-adjust:exact;-webkit-print-color-adjust:exact}a{color:#34205c} @page{margin:15mm}}
 </style></head><body><main>''',
@@ -754,7 +759,10 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None):
                 fix = fixed_version(item, packages[package]['version'])
                 parts.append(f'<div class="advisory"><strong>{e(advisory_name(item))}</strong><br><span class="severity {cls}">{e(severity)}</span> · {e(aid)}' + (' · Ignored by Composer policy' if item.get('ignored') else '') + f'<br><small>Published fix for this advisory: {e(fix or "Not established")}</small><br>{link(url,"Read security advisory")}</div>')
             parts.append('</section>')
-    parts.append('<h2>Remediation</h2><ol>')
+    parts.append('<h2>Remediation</h2>')
+    if bump:
+        parts.append('<p>Recommended updates also raise eligible minimum software version requirements. Review these changes during validation.</p>')
+    parts.append('<ol>')
     for group in groups:
         names = sorted(n for n in targets if package_group(n) == group)
         if not names:
@@ -770,7 +778,7 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None):
             parts.append(f'<tr><td>{e(package)}</td><td>{e(packages[package]["version"])}</td><td class="{"target" if target else "unknown"}">{e(target or "Review required")}</td></tr>')
     if not targets:
         parts.append('<tr><td colspan="3">No target versions identified.</td></tr>')
-    parts.append('</tbody></table><div class="about"><strong>About this report</strong><p>Findings concern recorded software versions, including development dependencies. They do not establish that the application has been compromised. Recommended versions are candidate fixes, not proof of dependency compatibility or completed remediation.</p><p>Technical details and commands are available in the accompanying developer report. For usage instructions and expectations, visit '+link(DOC_URL,'the README')+'.</p></div></div><footer><span>DorqueNet</span><span>Drupal Security Audit</span></footer></main></body></html>')
+    parts.append('</tbody></table><div class="about"><strong>About this report</strong><p>Findings concern recorded software versions, including development dependencies. They do not establish that the application has been compromised. Recommended versions are candidate fixes, not proof of dependency compatibility or completed remediation.</p><p>Technical details and commands are available in the accompanying developer report. For usage instructions and expectations, review the README:<br>'+link(DOC_URL,DOC_URL)+'</p></div></div><footer><span>DorqueNet</span><span>Drupal Security Audit</span></footer></main></body></html>')
     return '\n'.join(parts) + '\n'
 
 
@@ -816,6 +824,7 @@ def main(argv=None):
     parser.add_argument('--timeout', type=int, default=180, help='Composer timeout in seconds')
     parser.add_argument('--details-timeout', type=int, default=10, help='Per-OSV-request timeout in seconds')
     parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto', help='Terminal colors (default: auto; respects NO_COLOR)')
+    parser.add_argument('--bump', action='store_true', help='Include Composer --bump-after-update in suggested update commands; never execute them')
     parser.add_argument('--copy', action='store_true', help='Copy the advisory summary to the host clipboard')
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args(argv)
@@ -834,14 +843,14 @@ def main(argv=None):
         coverage = scope_warnings(manifest, data, code, stderr, rows)
         details = enrich(rows, args.details_timeout, not args.no_details)
         targets = combined_targets(rows, packages)
-        plans = commands(rows, packages, runner, manifest, targets)
+        plans = commands(rows, packages, runner, manifest, targets, bump=args.bump)
         generated = datetime.now().astimezone()
         output = args.output.expanduser().resolve() if args.output else root / ('drupal-security-audit-' + generated.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.txt')
         name = project_name(root)
         boss_output = boss_path(output.parent, name, generated)
-        summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, not args.no_details, runner, manifest, output, boss_output, targets, generated)
+        summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, not args.no_details, runner, manifest, output, boss_output, targets, generated, bump=args.bump)
         text = summary + "\n" + detailed
-        boss_text = html_report(name, generated, packages, rows, targets, coverage, data)
+        boss_text = html_report(name, generated, packages, rows, targets, coverage, data, bump=args.bump and bool(plans))
         # Exclusive creation; remove our partial outputs if either write fails.
         created = []
         try:

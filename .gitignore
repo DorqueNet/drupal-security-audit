@@ -2,3 +2,4 @@ __pycache__/
 *.py[cod]
 .venv/
 drupal-security-audit-*.txt
+* Detailed advisory report for the boss - *.html

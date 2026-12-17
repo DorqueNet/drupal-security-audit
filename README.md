@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan and a plain-text report. Version 0.1.3 (branded terminal layout and ordered remediation).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.5 (optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## Requirements
 
@@ -15,12 +15,15 @@ The tool does not install Composer, PHP, Python, DDEV, or Drupal. It reuses the 
 
 ## Quick start
 
-Clone or unpack this repository, then run:
+Clone this repository and run:
 
 ```sh
+git clone https://github.com/DorqueNet/drupal-security-audit.git
 cd drupal-security-audit
 python3 drupal_security_audit.py
 ```
+
+If you downloaded a ZIP instead, unpack it and run the same Python command from the extracted directory.
 
 Enter the directory containing the project's Composer files (not necessarily its web root). Enter `.` to use the working directory.
 
@@ -30,12 +33,14 @@ Or pass the project directly:
 python3 drupal_security_audit.py /path/to/drupal-project
 python3 drupal_security_audit.py /path/to/drupal-project --runner ddev
 python3 drupal_security_audit.py /path/to/drupal-project -v
+python3 drupal_security_audit.py /path/to/drupal-project --copy
+python3 drupal_security_audit.py /path/to/drupal-project --bump
 python3 drupal_security_audit.py /path/to/drupal-project --color never
 python3 drupal_security_audit.py /path/to/drupal-project --runner composer --no-details
 python3 drupal_security_audit.py /path/to/drupal-project --output ./security-report.txt
 ```
 
-Auto mode prefers DDEV when `.ddev/config.yaml` exists and DDEV is on PATH. Otherwise it uses a local `composer.phar` (if PHP is available) or host Composer. Explicit output paths are relative to your invoking directory. Default reports are timestamped `.txt` files in the project root. Existing files are never overwritten. To see all options, run `python3 drupal_security_audit.py --help`.
+Auto mode prefers DDEV when `.ddev/config.yaml` exists and DDEV is on PATH. Otherwise it uses a local `composer.phar` (if PHP is available) or host Composer. Explicit output paths are relative to your invoking directory. Both reports are generated for each successful audit response, including scans with findings. The default destination is the project root: a timestamped `.txt` file and `<Project Name> Detailed advisory report for the boss - YYYY-MM-DD.html`. The HTML uses the simple DDEV `name:` setting when available, or the project directory name. Same-day HTML reports get a numeric suffix instead of overwriting prior reports. `--output` sets the TXT path; HTML is saved alongside it. Existing files are never overwritten. To see all options, run `python3 drupal_security_audit.py --help`.
 
 ## Optional DDEV project command
 
@@ -50,6 +55,8 @@ chmod +x "$PROJECT/.ddev/commands/host/security-audit"
 cd "$PROJECT"
 ddev security-audit
 ddev security-audit -v
+ddev security-audit --copy
+ddev security-audit --bump
 ```
 
 The wrapper uses host Python and the project's containerized Composer. It does not install Python in a container or create a global DDEV command. Review existing files before installing; `cp -n` avoids replacing them. The wrapper and Python file can be committed to the Drupal project or kept local. To upgrade the copied utility, review and replace both files intentionally. Remove the two copied files to uninstall. You may also just run the CLI with `--runner ddev` from the utility checkout.
@@ -61,7 +68,7 @@ The wrapper uses host Python and the project's containerized Composer. It does n
 DRUPAL SECURITY AUDIT
 ============================================================
 Report generated: 12/16/26 17:33 PST
-By Drupal Security Audit v0.1.3 — a DorqueNet tool
+By Drupal Security Audit v0.1.5 — a DorqueNet tool
 Project: /path/to/project
 
 ADVISORIES
@@ -69,7 +76,7 @@ ADVISORIES
 CORE (1)
   • Drupal core — SA-CORE-2099-001 — Critical
     https://www.drupal.org/sa-core-2099-001
-    Installed version: 11.1.0
+    Current: 11.1.0 → Recommended: 11.1.1
 
 CONTRIB (0)
   ✓ No security advisories returned.
@@ -77,6 +84,7 @@ CONTRIB (0)
 SYMFONY (1)
   1 security advisory
   • symfony/cache (1) — core-recommended
+    Current: 7.2.0 → Recommended: 7.2.1
 
 OTHER PACKAGES (0)
   ✓ No security advisories returned.
@@ -90,48 +98,83 @@ Run commands from the project root, in the order below.
 Append --dry-run to preview changes. Re-audit after each update; skip resolved findings.
 
 01 — Drupal core
-Update core and its associated dependencies first.
+Update core and its associated dependencies to 11.1.1.
+  drupal/core: 11.1.0 → 11.1.1
 +==========================================================+
-ddev composer update drupal/core drupal/core-recommended --with-all-dependencies
+ddev composer update drupal/core:11.1.1 drupal/core-recommended:11.1.1 --with-all-dependencies
 +==========================================================+
 Re-audit before proceeding to the remaining updates:
 ddev composer audit --locked
 
 02 — Symfony
 Run if Symfony advisories remain. Core constraints may require a core update.
+  symfony/cache: 7.2.0 → 7.2.1
 +==========================================================+
-ddev composer update 'symfony/*' --with-all-dependencies
+ddev composer update symfony/cache:7.2.1 --with-all-dependencies
 +==========================================================+
 
 VALIDATION
 ...
 REPORT
 ...
-Please review README.md to align usage and expectations.
+Please review the README to align usage and expectations:
+https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md
+Tip: Use --copy to copy the advisory summary to your clipboard.
 ============================================================
 ```
 
-The terminal summary has four advisory groups: core and contrib counts are advisory records, while Symfony and other package counts are distinct affected packages with their advisory totals underneath. Abandoned packages are listed separately. Real coverage warnings, policy findings, and unexpected Composer diagnostics remain visible. The remediation steps are numbered dynamically: core, contrib, Symfony, other packages, then abandoned-package investigation, omitting empty groups. Each affected contrib project gets a targeted command. Other third-party direct dependencies receive individual commands; remaining third-party dependencies are grouped. The Symfony wildcard is quoted to prevent shell expansion and may update unaffected Symfony packages too. The commands are suggestions, not a solved upgrade plan. Rerun the audit after each update and use the newly generated recommendations rather than blindly executing the original list.
+The terminal summary has four advisory groups: core and contrib counts are advisory records, while Symfony and other package counts are distinct affected packages with their advisory totals underneath. Abandoned packages are listed separately. Real coverage warnings, policy findings, and unexpected Composer diagnostics remain visible. The remediation steps are numbered dynamically: core, contrib, Symfony, other packages, then abandoned-package investigation, omitting empty groups. Each affected contrib project with a known target gets a targeted command. Symfony components with known targets are grouped into one explicit version-specific command; other third-party packages receive individual commands, with direct dependencies first. Unknown targets remain visible and are omitted from update commands. No wildcard updates are generated. Core companion packages are synchronized only when they are already on the same numeric release as core and the reported core-package targets agree. If they disagree, investigate rather than forcing a group update. The commands are suggestions, not a solved upgrade plan. Rerun the audit after each update and use the newly generated recommendations rather than blindly executing the original list.
 
-The report is always plain text and includes individual advisory records, package versions, identifiable upstream fixed boundaries, parent dependencies, and lookup warnings after the summary. Use `-v` or `--verbose` to show details in the terminal; `--no-details` skips network enrichment, not the report. Terminal colors are automatic on a TTY, respect `NO_COLOR` and `TERM=dumb`, and can be overridden with `--color always` or `--color never`. No third-party styling library is required.
+The technical report is always plain text and includes individual advisory records, current versions, per-advisory published fixes, combined package targets, parent dependencies, and lookup warnings after the summary. Use `-v` or `--verbose` to show details in the terminal; `--no-details` skips network enrichment, not either report. Without enrichment, exact version targets generally cannot be established. Terminal colors are automatic on a TTY, respect `NO_COLOR` and `TERM=dumb`, and can be overridden with `--color always` or `--color never`. No third-party styling library is required.
+
+## Raise minimum dependency versions (optional)
+
+Use `--bump` when you want the suggested update commands to raise eligible minimum requirements in `composer.json` as well as update `composer.lock`:
+
+```sh
+python3 drupal_security_audit.py /path/to/drupal-project --bump
+# Or, with the optional project-level DDEV command:
+ddev security-audit --bump
+```
+
+For example, a generated command might be:
+
+```sh
+ddev composer update drupal/core:11.1.1 drupal/core-recommended:11.1.1 --with-all-dependencies --bump-after-update
+```
+
+This uses Composer 2.8+'s native `--bump-after-update` option. After a successful update, Composer runs `bump`, which raises eligible lower bounds of root requirements to the installed versions. For example, an eligible constraint of `^11.1.0` may become `^11.1.1`. It does not add root requirements for transitive packages or rewrite all constraints to exact pins. The actual changes depend on Composer's constraint handling and the project's resolved versions.
+
+`--bump` is opt-in and changes **recommendations only**: the audit still never executes updates, changes the manifest, or rewrites the lock file. The default recommendations omit this flag; Composer's own configuration may independently enable bumping. Version targets and update order are unchanged. Diagnostic `why` and `audit` commands are not modified. The flag can be combined with `--copy`, `-v`, and other audit options.
+
+Bumping can also raise minimums for unrelated root requirements, including `require-dev`, not just the packages named in the update command. Review both `composer.json` and `composer.lock` after running a recommended command, then rerun the audit. To preview the update, append `--dry-run`. To preview eligible constraint changes for the currently installed packages separately, use `ddev composer bump --dry-run` (or the corresponding local Composer runner). Avoid indiscriminate bumping for reusable libraries, where narrowing supported dependency ranges may affect consumers. See [Composer bump](https://getcomposer.org/doc/03-cli.md#bump) and [Composer update](https://getcomposer.org/doc/03-cli.md#update-u-upgrade).
+
+## HTML report for the boss
+
+Open the generated HTML in any modern browser. It includes an overview, advisory counts and distribution, the same four advisory groups, every affected package and its current/recommended version, advisory names, severity and upstream links, ordered remediation, and a QA target-version matrix. It deliberately excludes the abandoned-package maintenance section and technical Composer commands. It uses inline CSS, a print stylesheet, escaped text and validated HTTP(S) links; no JavaScript, external assets, fonts, or packages are required. Print from your browser to save a PDF if desired. Reports contain potentially sensitive dependency details; review before sharing.
+
+## Clipboard summary
+
+`--copy` copies the plain-text portion after the main title and before `REMEDIATION` (metadata, advisories and any coverage/policy warnings). It excludes commands, report paths and detailed records. It still prints the terminal output and saves both reports. On macOS it uses `pbcopy`; on Linux it tries available `wl-copy`, `xclip`, or `xsel`; on Windows/WSL it can use `clip.exe`. The DDEV custom command runs on the host. Clipboard programs are optional and not installed by this tool. Failure to copy is nonfatal and does not change the audit exit status. Existing clipboard contents are replaced when requested.
 
 ## How it works
 
 1. Read the manifest and lock file, including dev dependencies; verify `drupal/core` is locked.
 2. Invoke `composer audit --locked --format=json` (with plugins, scripts, interaction, and cache disabled). Composer handles repository lookup and version constraints. Audit nonzero exit codes may be normal findings; the JSON is validated.
 3. Include ignored advisories when Composer returns them, deduplicate by package/advisory identity, and associate findings with locked versions.
-4. When a Drupal, GHSA, or CVE advisory ID is identifiable, retrieve its OSV record from `https://api.osv.dev/v1/vulns/<ID>` for descriptions and fixed-version boundaries. Enrichment is optional and best-effort, with a per-request timeout and an in-memory cache. If a GHSA lookup fails, try its CVE in OSV when available, then the public GitHub advisory API. GitHub fallback provides description and publication date only, not a fixed-version guarantee. Failed enrichment does not hide a finding.
-5. Generate ordered candidate update and dependency investigation commands, print a terminal summary, and write a report. Never execute updates, database commands, or install packages.
+4. When a Drupal, GHSA, or CVE advisory ID is identifiable, retrieve its OSV record from `https://api.osv.dev/v1/vulns/<ID>` for descriptions and fixed-version boundaries. Enrichment is optional and best-effort, with a per-request timeout and an in-memory cache. If a GHSA lookup fails, try its CVE in OSV when available, then the public GitHub advisory API. Reviewed GitHub fallback can additionally supply explicit first-patched versions and numeric comparison ranges for the matching Composer package. Failed enrichment does not hide a finding.
+5. For each package, match applicable published fixed versions to the installed stable numeric version. Combine all returned advisories, select the lowest published same-major candidate at or above the applicable fixes that is outside every interpreted affected range, and preserve per-advisory boundaries in the detailed report. Missing, conflicting, unsupported or cross-major targets are marked for review. Never infer a fixed release solely from the upper bound of Composer's affected-version constraint.
+6. Generate ordered exact-version candidate update and dependency investigation commands, print a terminal summary, and write both reports. Optionally copy the summary to the host clipboard. Never execute updates, database commands, or install packages.
 
 ## Important limitations
 
 - The scan is of Composer's **lock file**, not deployed or enabled code. It includes disabled modules and dev dependencies; manually installed code, custom code, and site configuration are not audited. A module may have several submodules but is identified by its Composer project name.
 - Advisory coverage depends on configured repositories, availability, Composer policy, and upstream data. The tool warns when Drupal's repository is not explicitly listed, when known audit diagnostics indicate incomplete coverage, or when Composer returns ignored advisories. It cannot detect every missing repository or policy suppression. No findings does not mean the project is secure. End-of-life versions, PSAs, custom vulnerabilities, and unsupported-project notices without a matching Composer advisory may require separate review.
 - Generated commands are candidates, not proof of remediation. Composer may be constrained to a vulnerable release; some advisories require removal, configuration changes, or a major upgrade. Read the upstream solution, preview, review the lock diff, run normal database updates and tests, then audit again. `--with-all-dependencies` can update additional dependencies.
-- Core-managed packages may remain constrained by `drupal/core-recommended` or another parent even if the grouped Symfony or targeted third-party command is valid. If updates cannot resolve a finding, inspect parent constraints with `composer why <package>` and, for a known fixed release, `composer why-not <package> <version>` (use the appropriate DDEV or local runner). A core update or a deliberate constraint change may be needed even when core has no advisory of its own. Abandoned-package `why` commands are diagnostic only; do not remove a required package without reviewing its parents. The tool never relaxes Composer security policy.
-- OSV may lag behind Drupal, omit older records, or publish multiple branches. The tool displays a fixed boundary only for an unambiguous matching numeric stable version range for the same Packagist package. This is per advisory, not a Composer-resolved upgrade target or a guarantee of fixing all advisories. Prereleases, complex ranges, missing OSV records, and some third-party advisories may have no established target or full description. No HTML scraping or RSS time window is used.
+- Core-managed packages may remain constrained by `drupal/core-recommended` or another parent even if the explicit Symfony or targeted third-party command is valid. If updates cannot resolve a finding, inspect parent constraints with `composer why <package>` and, for a known fixed release, `composer why-not <package> <version>` (use the appropriate DDEV or local runner). A core update or a deliberate constraint change may be needed even when core has no advisory of its own. Abandoned-package `why` commands are diagnostic only; do not remove a required package without reviewing its parents. The tool never relaxes Composer security policy.
+- OSV may lag behind Drupal, omit records, or publish multiple branches. Version matching handles simple numeric stable releases (`major.minor.patch`), OSV ecosystem/semver events and reviewed GitHub explicit numeric comparisons, not general Composer constraint syntax. The combined target is a candidate covering the returned, interpretable advisories, not a solver result or guarantee of fixing all vulnerabilities. No automatic major-version changes, inferred fixed versions, or wildcard commands are suggested. Prereleases, unsupported ranges, missing records and incompatible published fixes may have no established target. The detailed report still lists each advisory and any known fix. No HTML scraping or RSS time window is used.
 - Composer may transmit package names/versions to configured repositories during the audit; OSV and GitHub lookups send advisory IDs. Reports contain project paths and dependency details and may include Composer diagnostics; inspect before sharing and avoid committing them unintentionally.
-- The current tests use synthetic/mocked Composer and OSV responses. Live Composer/DDEV and live network integration have not been verified in the development environment. An external Beargoyles test of v0.1.1 successfully returned advisory data, but many OSV lookups returned 404. The first external test encountered non-JSON DDEV startup output; ensure DDEV is running before auditing. Version 0.1.3 does not change startup handling. The redesigned output and command generation are tested with synthetic fixtures; live validation of v0.1.3 is still pending. GitHub fallback is subject to rate limits and may also return unavailable records. Dependency labels reflect explicit manifest and lock-file require edges, not a full Composer solver or remediation prediction. Test on a disposable project before using in CI.
+- The current tests use synthetic/mocked Composer and OSV responses. Live Composer/DDEV and live network integration have not been verified in the development environment. An external Beargoyles test of v0.1.1 successfully returned advisory data, but many OSV lookups returned 404. The first external test encountered non-JSON DDEV startup output; ensure DDEV is running before auditing. Version 0.1.3 does not change startup handling. Version 0.1.4 report generation, version selection and clipboard integration are tested with synthetic fixtures and mocked subprocesses; live validation of the new targets and native clipboard behavior is still pending. GitHub fallback is subject to rate limits and may also return unavailable records. The v0.1.5 bump option is covered by command-generation and mocked CLI regression tests; actual Composer bump execution is not tested by this utility. Dependency labels reflect explicit manifest and lock-file require edges, not a full Composer solver or remediation prediction. Test on a disposable project before using in CI.
 
 ## Exit codes
 
@@ -154,6 +197,8 @@ No testing dependencies required. The CI workflow runs the tests on multiple Pyt
 
 - [Drupal: programmatic advisory sources](https://www.drupal.org/docs/administering-a-drupal-site/security-in-drupal/fetch-drupal-security-advisories-programmatically)
 - [Drupal advisory database](https://github.com/DrupalSecurityTeam/drupal-advisory-database)
+- [OSV schema](https://ossf.github.io/osv-schema/)
+- [GitHub global advisories API](https://docs.github.com/en/rest/security-advisories/global-advisories)
 - [Composer audit command](https://getcomposer.org/doc/03-cli.md#audit)
 - [Updating Drupal core with Composer](https://www.drupal.org/docs/updating-drupal/updating-drupal-core-via-composer)
 - [Updating modules and themes with Composer](https://www.drupal.org/docs/updating-drupal/updating-modules-and-themes-using-composer)

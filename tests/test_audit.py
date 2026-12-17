@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -29,6 +30,15 @@ DATA = {'advisories': {'drupal/core': [CORE], 'drupal/example': [CONTRIB, CONTRI
 MANIFEST = {'repositories': [{'type': 'composer', 'url': 'https://packages.drupal.org/8'}]}
 
 
+def with_fix(row, fixed, introduced='0'):
+    return dict(row, osv={'affected': [{'package': {'name': row['package'], 'ecosystem': 'Packagist'},
+        'ranges': [{'type': 'ECOSYSTEM', 'events': [{'introduced': introduced}, {'fixed': fixed}]}]}]})
+
+
+def known_rows(rows, packages):
+    return [with_fix(r, '.'.join(map(str, (*audit.stable_version(packages[r['package']]['version'])[:2], audit.stable_version(packages[r['package']]['version'])[2]+1)))) for r in rows]
+
+
 class AuditTests(unittest.TestCase):
     def test_matches_deduplicate_and_include_ignored(self):
         rows = audit.findings(DATA, PACKAGES)
@@ -45,13 +55,13 @@ class AuditTests(unittest.TestCase):
             audit.findings({'advisories': {'bad/package': [CORE]}}, PACKAGES)
 
     def test_commands_group_locked_core_and_include_third_party(self):
-        plans = audit.commands(audit.findings(DATA, PACKAGES), PACKAGES, ['ddev', 'composer'])
+        plans = audit.commands(known_rows(audit.findings(DATA, PACKAGES), PACKAGES), PACKAGES, ['ddev', 'composer'])
         self.assertEqual(len(plans), 3)
         self.assertIn('drupal/core-dev', plans[0][1])
         self.assertNotIn('drupal/core-project-message', plans[0][1])
         self.assertTrue(plans[0][1].endswith('--dry-run'))
-        self.assertEqual(plans[1][2], 'ddev composer update drupal/example --with-all-dependencies')
-        self.assertEqual(plans[2][2], 'ddev composer update vendor/library --with-all-dependencies')
+        self.assertEqual(plans[1][2], 'ddev composer update drupal/example:1.0.1 --with-all-dependencies')
+        self.assertEqual(plans[2][2], 'ddev composer update vendor/library:2.0.1 --with-all-dependencies')
 
     def test_osv_id_preserves_padding(self):
         self.assertEqual(audit.drupal_id(CONTRIB), 'DRUPAL-CONTRIB-2099-0001')
@@ -200,6 +210,7 @@ class AuditTests(unittest.TestCase):
     def test_remediation_block_and_grouped_summary(self):
         rows = audit.findings(DATA, PACKAGES)
         rows.append({'package': 'vendor/library', 'advisoryId': 'TEST-OTHER', 'severity': 'high'})
+        rows = known_rows(rows, PACKAGES)
         plans = audit.commands(rows, PACKAGES, ['ddev', 'composer'])
         summary, detailed = audit.report_sections(Path('.'), PACKAGES, rows, plans, DATA,
             ['ddev', 'composer', 'audit'], 1, '', [], ['Synthetic lookup failed'], True, ['ddev', 'composer'])
@@ -218,7 +229,7 @@ class AuditTests(unittest.TestCase):
         self.assertIn('1 description lookup warning(s)', summary)
 
     def test_remediation_without_drupal_updates(self):
-        rows = [{'package': 'vendor/library', 'advisoryId': 'TEST-LIB'}]
+        rows = [with_fix({'package': 'vendor/library', 'advisoryId': 'TEST-LIB'}, '2.0.1')]
         summary, _ = audit.report_sections(Path('.'), PACKAGES, rows, audit.commands(rows, PACKAGES, ['composer']), DATA,
             ['composer', 'audit'], 1, '', [], [], False, ['composer'])
         self.assertIn('01 — Other packages', summary)
@@ -274,9 +285,10 @@ class AuditTests(unittest.TestCase):
             {'package': 'symfony/cache'}, {'package': 'vendor/direct'}]
         manifest = {'require': {'vendor/direct': '^2'}}
         runner = ['ddev', 'composer']
+        rows = known_rows(rows, packages)
         plans = audit.commands(rows, packages, runner, manifest)
         self.assertEqual([p[0] for p in plans], ['Drupal core', 'drupal/example', 'Symfony', 'Other packages', 'Other packages'])
-        self.assertEqual(plans[2][2], "ddev composer update 'symfony/*' --with-all-dependencies")
+        self.assertEqual(plans[2][2], "ddev composer update symfony/cache:1.0.1 --with-all-dependencies")
         self.assertIn('vendor/direct', plans[3][2])
         summary, _ = audit.report_sections(Path('.'), packages, rows, plans,
             dict(DATA, abandoned={'vendor/old': None}), runner, 1, '', [], [], False, runner, manifest)
@@ -328,12 +340,182 @@ class AuditTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as stdout:
                 self.assertEqual(audit.main([str(root), '--no-details', '--color', 'always', '--output', str(output)]), 1)
             text = output.read_text()
-            self.assertIn('By Drupal Security Audit v0.1.3 — a DorqueNet tool', text)
+            self.assertIn(f'By Drupal Security Audit v{audit.VERSION} — a DorqueNet tool', text)
             self.assertIn(str(output), text)
             self.assertIn(audit.README_NOTICE, text)
             self.assertNotIn('\x1b', text)
             self.assertIn('\x1b[35;1m', stdout.getvalue())
             self.assertNotIn('DETAILED ADVISORIES', stdout.getvalue())
+
+
+    def test_combined_fixes_skip_later_affected_interval(self):
+        name = 'vendor/library'
+        a = with_fix({'package': name}, '2.0.2')
+        a['osv']['affected'][0]['ranges'].append({'type': 'ECOSYSTEM', 'events': [{'introduced':'2.0.3'}, {'fixed':'2.0.5'}]})
+        b = with_fix({'package': name}, '2.0.3')
+        self.assertEqual(audit.combined_targets([a,b], PACKAGES), {name:'2.0.5'})
+        self.assertEqual(audit.combined_targets([a,b,{'package':name}], PACKAGES), {name:None})
+        self.assertEqual(audit.commands([a,b,{'package':name}], PACKAGES, ['composer']), [])
+
+    def test_cross_major_and_unfixed_targets_not_suggested(self):
+        row = with_fix({'package':'vendor/library'}, '3.0.0')
+        self.assertEqual(audit.combined_targets([row], PACKAGES), {'vendor/library':None})
+        row['osv']['affected'][0]['ranges'][0]['events'] = [{'introduced':'0'}]
+        self.assertIsNone(audit.fixed_version(row,'2.0.0'))
+
+    def test_github_reviewed_range_support_and_wrong_package(self):
+        row = {'package':'vendor/library', 'osv':{'github_vulnerabilities': [
+            {'package':{'ecosystem':'composer','name':'vendor/library'},'vulnerable_version_range':'>= 2.0.0, < 2.0.4','first_patched_version':'2.0.4'},
+            {'package':{'ecosystem':'composer','name':'vendor/library'},'vulnerable_version_range':'>= 3.0.0, < 3.0.1','first_patched_version':'3.0.1'}]}}
+        self.assertEqual(audit.fixed_version(row,'2.0.0'),'2.0.4')
+        self.assertEqual(audit.combined_targets([row],PACKAGES),{'vendor/library':'2.0.4'})
+        row['osv']['github_vulnerabilities'][0]['vulnerable_version_range']='^2.0'
+        self.assertIsNone(audit.fixed_version(row,'2.0.0'))
+        row['package']='vendor/unrelated'
+        self.assertIsNone(audit.fixed_version(row,'2.0.0'))
+
+    def test_core_commands_synchronize_only_same_release(self):
+        packages = dict(PACKAGES, **{'drupal/core-dev':{'version':'11.0.0'}})
+        row = with_fix({'package':'drupal/core'}, '11.1.2')
+        plan = audit.commands([row], packages, ['ddev','composer'])[0][2]
+        self.assertIn('drupal/core:11.1.2', plan)
+        self.assertIn('drupal/core-recommended:11.1.2', plan)
+        self.assertNotIn('drupal/core-dev', plan)
+        self.assertNotIn('*',plan)
+
+    def test_html_content_safe_and_complete(self):
+        rows = known_rows(audit.findings(DATA, PACKAGES), PACKAGES)
+        rows[-1]['title'] = '<script>alert(1)</script>'
+        rows[-1]['link'] = 'javascript:alert(1)'
+        targets = audit.combined_targets(rows, PACKAGES)
+        rendered = audit.html_report('<Bear & friends>', datetime(2026,12,16,tzinfo=timezone.utc), PACKAGES, rows, targets, [])
+        self.assertIn('<h1>Security Advisory Report</h1><h2>&lt;Bear &amp; friends&gt;</h2>',rendered)
+        self.assertIn('Target versions for QA',rendered)
+        self.assertIn('11.1.1',rendered)
+        self.assertIn('SA-CORE-2099-001',rendered)
+        self.assertIn('https://www.drupal.org/sa-core-2099-001',rendered)
+        self.assertNotIn('<script>',rendered)
+        self.assertNotIn('href="javascript:',rendered)
+        self.assertIn('@media print',rendered)
+        self.assertIn('border-bottom:2px solid var(--purple)',rendered)
+        self.assertNotIn('Report version 1',rendered)
+        self.assertIn('Generated by Drupal Security Audit v'+audit.VERSION+' — a DorqueNet tool',rendered)
+        self.assertIn('<br><a href="'+audit.DOC_URL+'">'+audit.DOC_URL+'</a>',rendered)
+        self.assertNotIn('Abandoned packages',rendered)
+        self.assertIn(audit.DOC_URL,rendered)
+
+    def test_project_name_and_collision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'.ddev').mkdir()
+            (root/'.ddev/config.yaml').write_text('name: "Beargoyles" # example\n')
+            self.assertEqual(audit.project_name(root),'Beargoyles')
+            date = datetime(2026,12,16,tzinfo=timezone.utc)
+            first = audit.boss_path(root,'Beargoyles',date)
+            self.assertEqual(first.name,'Beargoyles Detailed advisory report for the boss - 2026-12-16.html')
+            first.touch()
+            self.assertTrue(audit.boss_path(root,'Beargoyles',date).name.endswith(' (2).html'))
+
+    @patch.object(audit, 'copy_to_clipboard', return_value=True)
+    @patch.object(audit, 'run_audit')
+    @patch.object(audit, 'select_runner', return_value=['composer'])
+    def test_cli_html_copy_and_text_footer(self, runner, run, copy):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'composer.json').write_text(json.dumps(MANIFEST))
+            (root/'composer.lock').write_text(json.dumps({'packages':[dict(v,name=k) for k,v in PACKAGES.items()]}))
+            run.return_value=(DATA,1,'',['composer','audit'])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(audit.main([str(root),'--no-details','--copy','--color','always']),1)
+            html_files=list(root.glob('*.html'))
+            self.assertEqual(len(html_files),1)
+            text=next(root.glob('*.txt')).read_text()
+            self.assertIn(str(html_files[0]),text)
+            self.assertTrue(text.endswith(audit.DOC_URL+'\n'+audit.FRAME+'\n'))
+            copied=copy.call_args.args[0]
+            self.assertTrue(copied.startswith('Report generated:'))
+            self.assertIn('ABANDONED PACKAGES',copied)
+            self.assertNotIn('REMEDIATION',copied)
+            self.assertNotIn('DETAILED ADVISORIES',copied)
+            self.assertNotIn('\x1b',copied)
+            self.assertIn('Advisory summary copied',out.getvalue())
+
+    @patch.object(audit.subprocess, 'run')
+    @patch.object(audit.shutil, 'which', return_value='/usr/bin/pbcopy')
+    def test_native_clipboard_and_failure(self, which, run):
+        with patch.object(audit.sys,'platform','darwin'):
+            run.return_value=subprocess.CompletedProcess([],0,'','')
+            self.assertTrue(audit.copy_to_clipboard('hello'))
+            self.assertEqual(run.call_args.args[0],['pbcopy'])
+            self.assertEqual(run.call_args.kwargs['input'],'hello')
+            run.return_value=subprocess.CompletedProcess([],1,'','')
+            self.assertFalse(audit.copy_to_clipboard('hello'))
+
+
+    def test_bump_opt_in_for_all_update_groups_and_runners(self):
+        packages = dict(PACKAGES, **{'symfony/cache': {'version': '7.2.0'}})
+        rows = known_rows(audit.findings(DATA, packages), packages)
+        rows.append(with_fix({'package': 'symfony/cache'}, '7.2.1'))
+        for runner in (['ddev', 'composer'], ['composer'], ['php', 'composer.phar']):
+            with self.subTest(runner=runner):
+                default = audit.commands(rows, packages, runner)
+                bumped = audit.commands(rows, packages, runner, bump=True)
+                self.assertEqual(len(default), 4)
+                self.assertEqual(len(bumped), len(default))
+                for (label, preview, update), (new_label, new_preview, new_update) in zip(default, bumped):
+                    self.assertEqual(label, new_label)
+                    self.assertNotIn('--bump-after-update', update)
+                    self.assertEqual(new_update, update + ' --bump-after-update')
+                    self.assertEqual(new_preview, new_update + ' --dry-run')
+
+    def test_bump_does_not_generate_commands_for_unknown_targets(self):
+        rows = [{'package': 'drupal/core'}, {'package': 'vendor/library'}]
+        self.assertEqual(audit.commands(rows, PACKAGES, ['composer'], bump=True), [])
+        self.assertEqual(audit.commands([], PACKAGES, ['composer'], bump=True), [])
+
+    @patch.object(audit, 'copy_to_clipboard', return_value=True)
+    @patch.object(audit, 'enrich')
+    @patch.object(audit, 'run_audit')
+    @patch.object(audit, 'select_runner', return_value=['ddev', 'composer'])
+    def test_bump_cli_reports_read_only_and_copy(self, runner, run, enrich, copy):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / 'composer.json'
+            lock = root / 'composer.lock'
+            manifest.write_text(json.dumps(MANIFEST))
+            lock.write_text(json.dumps({'packages': [dict(v, name=k) for k,v in PACKAGES.items()]}))
+            before = (manifest.read_bytes(), lock.read_bytes())
+            run.return_value = (dict(DATA, abandoned={'vendor/old': None}), 1, '', ['ddev', 'composer', 'audit'])
+            def enrich_rows(rows, timeout, enabled):
+                rows[:] = known_rows(rows, PACKAGES)
+                return []
+            enrich.side_effect = enrich_rows
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                result = audit.main([str(root), '--bump', '--copy', '--color', 'never'])
+            self.assertEqual(result, 1)
+            run.assert_called_once()
+            self.assertEqual((manifest.read_bytes(), lock.read_bytes()), before)
+            text = next(root.glob('*.txt')).read_text()
+            boss = next(root.glob('*.html')).read_text()
+            for report in (text, out.getvalue()):
+                self.assertIn('Bump enabled:', report)
+                self.assertIn('Review composer.json and composer.lock changes.', report)
+                updates = [line for line in report.splitlines() if line.startswith('ddev composer update ')]
+                self.assertEqual(len(updates), 3)
+                self.assertTrue(all(line.endswith('--bump-after-update') for line in updates))
+                self.assertIn('ddev composer why vendor/old\n', report)
+                self.assertIn('ddev composer audit --locked\n', report)
+            self.assertIn('raise eligible minimum software version requirements', boss)
+            self.assertNotIn('--bump-after-update', boss)
+            self.assertNotIn('--bump-after-update', copy.call_args.args[0])
+
+    def test_bump_abandoned_only_report_has_no_update_notice(self):
+        runner = ['composer']
+        summary, _ = audit.report_sections(Path('.'), PACKAGES, [], [],
+            {'abandoned': {'vendor/old': None}}, runner, 1, '', [], [], False, runner, bump=True)
+        self.assertIn('composer why vendor/old', summary)
+        self.assertNotIn('Bump enabled', summary)
+        self.assertNotIn('--bump-after-update', summary)
 
 
 if __name__ == '__main__':
