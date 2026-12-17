@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.8 (optional Composer constraint previews, gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.9 (streamlined terminal and technical reports, optional Composer constraint previews, gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## See it in action
 
@@ -156,8 +156,6 @@ Run if Symfony advisories remain. Core constraints may require a core update.
 ddev composer update symfony/cache:7.2.1 --with-all-dependencies
 +==========================================================+
 
-VALIDATION
-...
 REPORT
 ...
 Please review the README to align usage and expectations:
