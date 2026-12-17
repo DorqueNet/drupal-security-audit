@@ -227,6 +227,10 @@ No testing dependencies required. The CI workflow runs the tests on multiple Pyt
 - [DDEV command reference](https://docs.ddev.com/en/stable/users/usage/commands/)
 - [DDEV custom commands](https://docs.ddev.com/en/stable/users/extend/custom-commands/)
 
+## Development provenance
+
+This project was developed through context-informed delegation and iterative human–AI collaboration. See [development provenance](docs/provenance/README.md) for the local record-keeping convention.
+
 ## License
 
 Released under the [MIT License](LICENSE).

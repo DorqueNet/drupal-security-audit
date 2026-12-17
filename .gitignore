@@ -4,3 +4,7 @@ __pycache__/
 drupal-security-audit-*.txt
 * Detailed advisory report for the boss - *.html
 .DS_Store
+
+# Local provenance records; keep only the public directory guide.
+/docs/provenance/*
+!/docs/provenance/README.md
