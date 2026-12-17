@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 drupal-security-audit-*.txt
 * Detailed advisory report for the boss - *.html
+.DS_Store
