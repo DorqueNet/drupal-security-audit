@@ -4,6 +4,16 @@
 
 A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.6 (DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
+## See it in action
+
+The CLI groups security advisories and suggests version-specific remediation commands. A separate, printable HTML report gives management and QA a readable overview, recommended versions and validation targets.
+
+| Terminal summary and remediation | HTML report for management and QA |
+| --- | --- |
+| [![Color-coded terminal audit summary and core update command](docs/screenshots/terminal.png)](docs/screenshots/terminal.png) | [![HTML security advisory report with counts, distribution and version targets](docs/screenshots/management.png)](docs/screenshots/management.png) |
+
+*Rendered excerpts from v0.1.6 using fictional advisory records and an example project. These are not live security findings or actual update recommendations. Click either image to enlarge.*
+
 ## Requirements
 
 - Python 3.9+ (standard library only; no pip, virtual environment, or global Python package installation needed).
