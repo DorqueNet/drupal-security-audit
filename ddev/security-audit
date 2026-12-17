@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+## Description: Audit Drupal Composer dependencies and write a security report
+## Usage: security-audit [flags]
+## Example: ddev security-audit --no-details
+set -euo pipefail
+root="${DDEV_APPROOT:?DDEV_APPROOT is not set}"
+exec python3 "$root/.ddev/security-audit/drupal_security_audit.py" "$root" --runner ddev "$@"
