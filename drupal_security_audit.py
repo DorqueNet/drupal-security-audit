@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 DOC_URL = "https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md"
 COPY_TIP = "Tip: Use --copy to copy the advisory summary to your clipboard."
 UNKNOWN = "Not established; review advisory"
@@ -376,6 +376,43 @@ def summary_line(item):
     return f"- {label} - {aid} - {severity}" + (' [ignored by Composer]' if item.get('ignored') else '') + (f' - {url}' if url else '')
 
 
+def check_update_plans(root, runner, plans, timeout):
+    """Preview each exact group using Composer; never apply or bump an update."""
+    accepted, checks = [], {}
+    for plan in plans:
+        label, _, update = plan
+        specs = [part for part in shlex.split(update)[len(runner) + 1:]
+                 if not part.startswith('--')]
+        command = runner + ['--no-interaction', '--no-plugins', '--no-scripts', '--no-cache',
+                            'update', *specs, '--with-all-dependencies', '--dry-run',
+                            '--no-install', '--no-audit']
+        print(f'Checking Composer constraints: {label} ({", ".join(specs)}) ...', flush=True)
+        try:
+            proc = subprocess.run(command, cwd=root, capture_output=True, text=True,
+                                  encoding='utf-8', errors='replace', timeout=timeout, check=False)
+            status = 'Preview passed' if proc.returncode == 0 else 'Preview failed'
+            diagnostic = clean('\n'.join(part for part in (proc.stdout, proc.stderr) if part)).strip()
+            diagnostic = diagnostic[-12000:]
+            if proc.returncode == 0:
+                accepted.append(plan)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            status, diagnostic = 'Preview unavailable', clean(str(exc))
+        for spec in specs:
+            name, target = spec.split(':', 1)
+            checks[name] = (status, target, diagnostic, shlex.join(command))
+    return accepted, checks
+
+
+def checked_target(target, check):
+    if not target:
+        return target_label(target)
+    if check and check[0] != 'Preview passed':
+        return f'{target} (published fix; {check[0].lower()}, review required)'
+    if check:
+        return f'{target} (preview passed)'
+    return target_label(target)
+
+
 def stable_version(value):
     """Only compare simple numeric releases, not Composer constraints or dev versions."""
     match = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)', str(value), re.I)
@@ -510,8 +547,9 @@ def advisory_name(item):
     return str(title or 'Advisory title unavailable')
 
 
-def report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None, output=None, boss_output=None, targets=None, generated=None, bump=False):
+def report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, enabled, runner, manifest=None, output=None, boss_output=None, targets=None, generated=None, bump=False, checks=None):
     manifest = manifest or {}
+    checks = checks or {}
     targets = combined_targets(rows, packages) if targets is None else targets
     generated = generated or datetime.now().astimezone()
     stderr = audit_diagnostics(stderr, cmd, code, rows, data)
@@ -533,7 +571,7 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
             lines.append(f'  • {name} — {aid} — {severity}{ignored}')
             if url:
                 lines.append(f'    {url}')
-            lines.append(f"    Current: {packages[item['package']]['version']} → Recommended: {target_label(targets.get(item['package']))}")
+            lines.append(f"    Current: {packages[item['package']]['version']} → Recommended: {checked_target(targets.get(item['package']), checks.get(item['package']))}")
         lines.append('')
     for label, group in [('SYMFONY', symfony), ('OTHER PACKAGES', other)]:
         counts = Counter(r['package'] for r in group)
@@ -544,7 +582,7 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
             for name, count in sorted(counts.items()):
                 note = f'; {ignored[name]} ignored by Composer' if ignored[name] else ''
                 lines.append(f'  • {name} ({count}{note}) — {short_relationship(manifest, packages, name)}')
-                lines.append(f"    Current: {packages[name]['version']} → Recommended: {target_label(targets.get(name))}")
+                lines.append(f"    Current: {packages[name]['version']} → Recommended: {checked_target(targets.get(name), checks.get(name))}")
         else:
             lines.append('  ✓ No security advisories returned.')
         lines.append('')
@@ -568,6 +606,10 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
         lines += ['', 'COMPOSER DIAGNOSTICS', stderr]
     lines += ['', 'REMEDIATION', RULE, 'Run commands from the project root, in the order below.',
               'Append --dry-run to preview changes. Re-audit after each update; skip resolved findings.']
+    if checks:
+        lines.append('Composer previews use the current lock and manifest; each group is checked independently.')
+    else:
+        lines.append('Candidate commands are not solver-validated. Use --check-constraints to preview them.')
     if bump and plans:
         lines.append('Bump enabled: updates also raise eligible minimum requirements in composer.json.')
     grouped = {}
@@ -594,7 +636,20 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
             instruction = f'Update core and its associated dependencies to {version}.'
         lines += ['', f'{step:02d} — {heading}', instruction]
         for name in group_names:
-            lines.append(f"  {name}: {packages[name]['version']} → {target_label(targets[name])}")
+            lines.append(f"  {name}: {packages[name]['version']} → {checked_target(targets[name], checks.get(name))}")
+        seen_previews = set()
+        for name in sorted(n for n in checks if package_group(n) == heading):
+            status, target, diagnostic, preview = checks[name]
+            for field in ('require', 'require-dev'):
+                if name in (manifest.get(field) or {}):
+                    lines.append(f"  Declared {field}: {name} {manifest[field][name]}")
+            if status != 'Preview passed':
+                lines.append(f"  {status}: {name} {target}; investigate before updating.")
+                lines.append(shlex.join(runner + ['why-not', name, target, '--locked']))
+                if preview not in seen_previews:
+                    lines += ['Composer preview command:', preview,
+                              'Composer preview diagnostics:', diagnostic or 'No diagnostic output returned.']
+                    seen_previews.add(preview)
         if updates:
             lines += [COMMAND_BORDER, *updates, COMMAND_BORDER]
         if not updates or any(targets[n] is None for n in group_names):
@@ -647,7 +702,7 @@ def report_sections(root, packages, rows, plans, data, cmd, code, stderr, covera
                      f"Severity: {severity}",
                      f"Affected project version: {pkg['version']} (locked; reported affected)",
                      f"Update to: {fixed + ' (published fix for this advisory; verify constraints and other findings)' if fixed else 'Not established; review upstream remediation'}",
-                     f"Recommended package target: {target_label(targets.get(name))}",
+                     f"Recommended package target: {checked_target(targets.get(name), checks.get(name))}",
                      f"Third-party dependency: {'no' if name.startswith('drupal/') else 'yes'}"]
         if not name.startswith('drupal/'):
             relationship, parents = dependency_relationships(manifest, packages, name)
@@ -727,8 +782,15 @@ def boss_path(directory, name, generated):
     return path
 
 
-def html_report(name, generated, packages, rows, targets, coverage, data=None, bump=False):
+def html_report(name, generated, packages, rows, targets, coverage, data=None, bump=False, checks=None):
     """Self-contained, printable management report; all upstream text is escaped."""
+    checks = checks or {}
+
+    def display_target(package):
+        return checked_target(targets[package], checks.get(package)) if targets[package] else "Review required"
+
+    def target_class(package):
+        return "target" if targets[package] and (package not in checks or checks[package][0] == "Preview passed") else "unknown"
     def e(value):
         return html.escape(clean(value), quote=True)
 
@@ -752,6 +814,8 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None, b
         intro += ' Additional Composer findings are documented in the technical report.'
     if rows and not all(targets.values()):
         intro += ' Some update targets require upstream review.'
+    if any(check[0] != 'Preview passed' for check in checks.values()):
+        intro += ' Some Composer previews failed or could not run; those security fixes require dependency investigation.'
     parts = ['<!doctype html><html lang="en"><head><meta charset="utf-8">',
              '<meta name="viewport" content="width=device-width, initial-scale=1">',
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
@@ -780,7 +844,7 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None, b
             records = [r for r in entries if r['package'] == package]
             label = advisory_label(records[0])[0]
             target = targets[package]
-            parts.append(f'<section class="package"><h4>{e(label)}</h4><div class="versions"><div><small>Current version</small><strong class="critical">{e(packages[package]["version"])}</strong></div><div><small>Recommended version</small><strong class="{"target" if target else "unknown"}">{e(target or "Review required")}</strong></div></div>')
+            parts.append(f'<section class="package"><h4>{e(label)}</h4><div class="versions"><div><small>Current version</small><strong class="critical">{e(packages[package]["version"])}</strong></div><div><small>Recommended version</small><strong class="{target_class(package)}">{e(display_target(package))}</strong></div></div>')
             for item in records:
                 _, aid, severity, url = advisory_label(item)
                 risk = severity.lower().split(' (')[0]
@@ -797,14 +861,14 @@ def html_report(name, generated, packages, rows, targets, coverage, data=None, b
         if not names:
             continue
         instruction = {'Drupal core':'Update the Drupal platform first, including associated dependencies.', 'Drupal contrib':'Address affected Drupal extensions after rechecking core updates.', 'Symfony':'Address remaining affected Symfony components.', 'Other packages':'Address remaining affected supporting packages.'}[group]
-        versions = '; '.join(f'{n} → {targets[n] or "review required"}' for n in names)
+        versions = '; '.join(f'{n} → {display_target(n)}' for n in names)
         parts.append(f'<li><strong>{e(group)}</strong><br>{e(instruction)}<br><small>{e(versions)}</small></li>')
     parts.append('<li><strong>Validation</strong><br>Confirm target versions, test application functionality, and perform a follow-up security audit.</li></ol>')
-    parts.append('<h2>Target versions for QA</h2><p class="muted">Published candidate targets, not yet validated against project constraints.</p><table><thead><tr><th>Package</th><th>Current</th><th>Recommended</th></tr></thead><tbody>')
+    parts.append('<h2>Target versions for QA</h2><p class="muted">Published security-fix candidates. A preview pass reflects only the current project and independently simulated group; failed or unavailable previews require review.</p><table><thead><tr><th>Package</th><th>Current</th><th>Recommended</th></tr></thead><tbody>')
     for group in groups:
         for package in sorted(n for n in targets if package_group(n) == group):
             target = targets[package]
-            parts.append(f'<tr><td>{e(package)}</td><td>{e(packages[package]["version"])}</td><td class="{"target" if target else "unknown"}">{e(target or "Review required")}</td></tr>')
+            parts.append(f'<tr><td>{e(package)}</td><td>{e(packages[package]["version"])}</td><td class="{target_class(package)}">{e(display_target(package))}</td></tr>')
     if not targets:
         parts.append('<tr><td colspan="3">No target versions identified.</td></tr>')
     parts.append('</tbody></table><div class="about"><strong>About this report</strong><p>Findings concern recorded software versions, including development dependencies. They do not establish that the application has been compromised. Recommended versions are candidate fixes, not proof of dependency compatibility or completed remediation.</p><p>Technical details and commands are available in the accompanying developer report. For usage instructions and expectations, review the README:<br>'+link(DOC_URL,DOC_URL)+'</p></div></div><footer><span>DorqueNet</span><span>Drupal Security Audit</span></footer></main></body></html>')
@@ -877,6 +941,7 @@ def main(argv=None):
     parser.add_argument('--details-timeout', type=int, default=10, help='Per-OSV-request timeout in seconds')
     parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto', help='Terminal colors (default: auto; respects NO_COLOR)')
     parser.add_argument('--bump', action='store_true', help='Include Composer --bump-after-update in suggested update commands; never execute them')
+    parser.add_argument('--check-constraints', action='store_true', help='Run read-only Composer dry-run previews of suggested groups; suppress failed or unavailable update commands')
     parser.add_argument('--copy', action='store_true', help='Copy the advisory summary to the host clipboard')
     parser.add_argument('--version', action='version', version=VERSION)
     args = parser.parse_args(argv)
@@ -896,13 +961,16 @@ def main(argv=None):
         details = enrich(rows, args.details_timeout, not args.no_details)
         targets = combined_targets(rows, packages)
         plans = commands(rows, packages, runner, manifest, targets, bump=args.bump)
+        checks = {}
+        if args.check_constraints:
+            plans, checks = check_update_plans(root, runner, plans, args.timeout)
         generated = datetime.now().astimezone()
         output = args.output.expanduser().resolve() if args.output else default_report_directory(root) / ('drupal-security-audit-' + generated.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.txt')
         name = project_name(root)
         boss_output = boss_path(output.parent, name, generated)
-        summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, not args.no_details, runner, manifest, output, boss_output, targets, generated, bump=args.bump)
+        summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, not args.no_details, runner, manifest, output, boss_output, targets, generated, bump=args.bump, checks=checks)
         text = summary + "\n" + detailed
-        boss_text = html_report(name, generated, packages, rows, targets, coverage, data, bump=args.bump and bool(plans))
+        boss_text = html_report(name, generated, packages, rows, targets, coverage, data, bump=args.bump and bool(plans), checks=checks)
         # Exclusive creation; remove our partial outputs if either write fails.
         created = []
         try:

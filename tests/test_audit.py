@@ -69,6 +69,42 @@ class AuditTests(unittest.TestCase):
                 audit.default_report_directory(root)
             self.assertEqual(marker.read_text(), '*.txt\n')
 
+    @patch.object(audit.subprocess, 'run')
+    def test_constraint_previews_group_core_and_keep_only_successes(self, run):
+        rows = known_rows(audit.findings(DATA, PACKAGES), PACKAGES)
+        plans = audit.commands(rows, PACKAGES, ['ddev', 'composer'], bump=True)
+        run.side_effect = [
+            subprocess.CompletedProcess([], 2, '', 'Root composer.json requires core ~11.0.0'),
+            subprocess.CompletedProcess([], 0, '', 'Lock file operations'),
+            subprocess.TimeoutExpired('composer', 10),
+        ]
+        with contextlib.redirect_stdout(io.StringIO()):
+            accepted, checks = audit.check_update_plans(Path('.'), ['ddev', 'composer'], plans, 10)
+        self.assertEqual(accepted, [plans[1]])
+        self.assertEqual(checks['drupal/core'][0], 'Preview failed')
+        self.assertEqual(checks['drupal/core-recommended'][0], 'Preview failed')
+        self.assertEqual(checks['vendor/library'][0], 'Preview unavailable')
+        self.assertIn('Root composer.json', checks['drupal/core'][2])
+        for call in run.call_args_list:
+            args = call.args[0]
+            self.assertIn('--dry-run', args)
+            self.assertIn('--no-install', args)
+            self.assertIn('--no-plugins', args)
+            self.assertIn('--no-scripts', args)
+            self.assertNotIn('--bump-after-update', args)
+        self.assertIn('drupal/core-recommended:11.1.1', run.call_args_list[0].args[0])
+        targets = audit.combined_targets(rows, PACKAGES)
+        summary, _ = audit.report_sections(Path('.'), PACKAGES, rows, accepted, DATA,
+            ['ddev', 'composer', 'audit'], 1, '', [], [], True, ['ddev', 'composer'],
+            targets=targets, checks=checks)
+        self.assertIn('published fix; preview failed', summary)
+        self.assertIn('why-not drupal/core 11.1.1 --locked', summary)
+        self.assertIn('Root composer.json', summary)
+        self.assertNotIn(plans[0][2] + '\n', summary)
+        html = audit.html_report('Demo', datetime.now(), PACKAGES, rows, targets, [], checks=checks)
+        self.assertIn('published fix; preview failed', html)
+        self.assertIn('dependency investigation', html)
+
     def test_empty_php_array(self):
         self.assertEqual(audit.findings({'advisories': []}, PACKAGES), [])
         self.assertEqual(audit.findings({'advisories': {}}, PACKAGES), [])

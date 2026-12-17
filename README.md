@@ -2,7 +2,7 @@
 
 *A DorqueNet tool.*
 
-A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.7 (gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
+A small, read-only Python utility for turning Composer security advisories into a Drupal-specific update plan, a detailed plain-text report, and a printable, self-contained HTML report for management and QA. Version 0.1.8 (optional Composer constraint previews, gitignored report directory, DDEV readiness check, optional Composer minimum-version bump, version-specific remediation, For the Boss report, and clipboard summary).
 
 ## See it in action
 
@@ -171,6 +171,19 @@ This uses Composer 2.8+'s native `--bump-after-update` option. After a successfu
 
 Bumping can also raise minimums for unrelated root requirements, including `require-dev`, not just the packages named in the update command. Review both `composer.json` and `composer.lock` after running a recommended command, then rerun the audit. To preview the update, append `--dry-run`. To preview eligible constraint changes for the currently installed packages separately, use `ddev composer bump --dry-run` (or the corresponding local Composer runner). Avoid indiscriminate bumping for reusable libraries, where narrowing supported dependency ranges may affect consumers. See [Composer bump](https://getcomposer.org/doc/03-cli.md#bump) and [Composer update](https://getcomposer.org/doc/03-cli.md#update-u-upgrade).
 
+## Check dependency constraints before updating
+
+Use `--check-constraints` to ask Composer to preview each generated update group, including the coordinated Drupal core packages:
+
+```sh
+python3 drupal_security_audit.py /path/to/drupal-project --check-constraints
+ddev security-audit --check-constraints
+```
+
+The default remains a fast audit without solver previews. The optional mode uses Composer's exact-version partial update with `--dry-run --no-install --no-audit`, disables plugins, scripts, interaction and cache, and omits bumping. It does not intentionally modify the manifest, lock file or installed packages, or disable security blocking. It may contact package repositories and take up to `--timeout` seconds per group. Each group is simulated independently against the current lock file, not as a sequence of applied updates. Re-audit after actual changes.
+
+A failed or unavailable preview suppresses the corresponding executable update recommendation while retaining the published security-fix candidate, root constraints where available, Composer diagnostics in the terminal and technical report, and suggested `composer why-not <package> <version> --locked` commands. The management report and QA matrix distinguish failed or unavailable previews from successful ones. A failure may reflect dependency constraints, security policy, platform requirements, network access or another operational error. A successful preview is not proof of a successful deployment. Composer plugins are disabled in previews, so real updates may behave differently. Reports can contain sensitive diagnostic data; review before sharing.
+
 ## HTML report for the boss
 
 Open the generated HTML in any modern browser. It includes an overview, advisory counts and distribution, the same four advisory groups, every affected package and its current/recommended version, advisory names, severity and upstream links, ordered remediation, and a QA target-version matrix. It deliberately excludes the abandoned-package maintenance section and technical Composer commands. It uses inline CSS, a print stylesheet, escaped text and validated HTTP(S) links; no JavaScript, external assets, fonts, or packages are required. Print from your browser to save a PDF if desired. Reports contain potentially sensitive dependency details; review before sharing.
@@ -186,7 +199,7 @@ Open the generated HTML in any modern browser. It includes an overview, advisory
 3. Include ignored advisories when Composer returns them, deduplicate by package/advisory identity, and associate findings with locked versions.
 4. When a Drupal, GHSA, or CVE advisory ID is identifiable, retrieve its OSV record from `https://api.osv.dev/v1/vulns/<ID>` for descriptions and fixed-version boundaries. Enrichment is optional and best-effort, with a per-request timeout and an in-memory cache. If a GHSA lookup fails, try its CVE in OSV when available, then the public GitHub advisory API. Reviewed GitHub fallback can additionally supply explicit first-patched versions and numeric comparison ranges for the matching Composer package. Failed enrichment does not hide a finding.
 5. For each package, match applicable published fixed versions to the installed stable numeric version. Combine all returned advisories, select the lowest published same-major candidate at or above the applicable fixes that is outside every interpreted affected range, and preserve per-advisory boundaries in the detailed report. Missing, conflicting, unsupported or cross-major targets are marked for review. Never infer a fixed release solely from the upper bound of Composer's affected-version constraint.
-6. Generate ordered exact-version candidate update and dependency investigation commands, print a terminal summary, and write both reports. Optionally copy the summary to the host clipboard. Never execute updates, database commands, or install packages.
+6. Generate ordered exact-version candidate update and dependency investigation commands, print a terminal summary, and write both reports. Optionally copy the summary to the host clipboard. Never apply updates, run database commands, or install packages. Optional constraint checks run simulated updates only.
 
 ## Important limitations
 
