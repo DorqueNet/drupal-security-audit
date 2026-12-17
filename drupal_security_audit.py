@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 DOC_URL = "https://github.com/DorqueNet/drupal-security-audit/blob/main/README.md"
 COPY_TIP = "Tip: Use --copy to copy the advisory summary to your clipboard."
 UNKNOWN = "Not established; review advisory"
@@ -843,11 +843,34 @@ def copy_to_clipboard(text):
     return False
 
 
+def default_report_directory(root):
+    """Keep generated reports local without editing the project's root .gitignore."""
+    directory = root / 'security-audit'
+    if directory.is_symlink():
+        raise AuditError(f"Default report directory is a symlink: {directory}; choose --output explicitly.")
+    directory.mkdir(exist_ok=True)
+    marker = directory / '.gitignore'
+    if marker.is_symlink():
+        raise AuditError(f"Report ignore file is a symlink: {marker}; choose --output explicitly.")
+    try:
+        with marker.open('x', encoding='utf-8') as stream:
+            stream.write('# Local security audit reports may contain sensitive project details.\n*\n')
+    except FileExistsError:
+        # Preserve an existing file. Require a final catch-all rule rather than
+        # silently placing sensitive reports in a directory with unknown rules.
+        rules = [line for line in marker.read_text(encoding='utf-8').splitlines()
+                 if line.strip() and not line.startswith('#')]
+        if not rules or rules[-1] != '*':
+            raise AuditError(f"Review {marker} and add a final '*' rule to ignore reports, "
+                             "or choose --output explicitly.")
+    return directory
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', nargs='?', type=Path, help='Composer project root (prompted if omitted)')
     parser.add_argument('--runner', choices=('auto', 'composer', 'ddev'), default='auto')
-    parser.add_argument('--output', type=Path, help='Report destination (default: timestamped .txt in project root)')
+    parser.add_argument('--output', type=Path, help='Report destination (default: timestamped .txt in project security-audit/)')
     parser.add_argument('--no-details', action='store_true', help='Skip optional OSV enrichment requests (report still includes available details)')
     parser.add_argument('-v', '--verbose', action='store_true', help='Show detailed advisories in terminal as well as the report')
     parser.add_argument('--timeout', type=int, default=180, help='Composer timeout in seconds (DDEV preflight capped at 30 seconds)')
@@ -874,7 +897,7 @@ def main(argv=None):
         targets = combined_targets(rows, packages)
         plans = commands(rows, packages, runner, manifest, targets, bump=args.bump)
         generated = datetime.now().astimezone()
-        output = args.output.expanduser().resolve() if args.output else root / ('drupal-security-audit-' + generated.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.txt')
+        output = args.output.expanduser().resolve() if args.output else default_report_directory(root) / ('drupal-security-audit-' + generated.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '.txt')
         name = project_name(root)
         boss_output = boss_path(output.parent, name, generated)
         summary, detailed = report_sections(root, packages, rows, plans, data, cmd, code, stderr, coverage, details, not args.no_details, runner, manifest, output, boss_output, targets, generated, bump=args.bump)

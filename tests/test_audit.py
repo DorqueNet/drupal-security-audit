@@ -46,6 +46,29 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(rows[-1]['ignored'])
         self.assertEqual(rows[0]['package'], 'drupal/core')
 
+    def test_development_core_advisory_is_not_filtered(self):
+        packages = dict(PACKAGES, **{'drupal/core': {'version': '11.4.14-dev'}})
+        rows = audit.findings({'advisories': {'drupal/core': [CORE]}}, packages)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['package'], 'drupal/core')
+        self.assertIsNone(audit.fixed_version(with_fix(rows[0], '11.4.15'), '11.4.14-dev'))
+
+    def test_default_report_directory_preserves_existing_ignore(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / '.gitignore').write_text('vendor/\n')
+            directory = audit.default_report_directory(root)
+            self.assertEqual(directory, root / 'security-audit')
+            marker = directory / '.gitignore'
+            original = marker.read_bytes()
+            self.assertEqual(audit.default_report_directory(root), directory)
+            self.assertEqual(marker.read_bytes(), original)
+            self.assertEqual((root / '.gitignore').read_text(), 'vendor/\n')
+            marker.write_text('*.txt\n')
+            with self.assertRaises(audit.AuditError):
+                audit.default_report_directory(root)
+            self.assertEqual(marker.read_text(), '*.txt\n')
+
     def test_empty_php_array(self):
         self.assertEqual(audit.findings({'advisories': []}, PACKAGES), [])
         self.assertEqual(audit.findings({'advisories': {}}, PACKAGES), [])
@@ -117,6 +140,7 @@ class AuditTests(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertEqual(audit.main([str(root), '--no-details', '--output', str(output)]), 2)
             self.assertIn('SA-CONTRIB-2099-0001', output.read_text())
+            self.assertFalse((root / 'security-audit').exists())
             self.assertEqual((root / 'composer.lock').read_text(), lock)
 
     @patch.object(audit, 'run_audit')
@@ -427,9 +451,13 @@ class AuditTests(unittest.TestCase):
             run.return_value=(DATA,1,'',['composer','audit'])
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(audit.main([str(root),'--no-details','--copy','--color','always']),1)
-            html_files=list(root.glob('*.html'))
+            html_files=list((root / 'security-audit').glob('*.html'))
             self.assertEqual(len(html_files),1)
-            text=next(root.glob('*.txt')).read_text()
+            self.assertEqual(list(root.glob('*.html')), [])
+            self.assertEqual(list(root.glob('*.txt')), [])
+            self.assertEqual((root / 'security-audit' / '.gitignore').read_text().splitlines()[-1], '*')
+            self.assertFalse((root / '.gitignore').exists())
+            text=next((root / 'security-audit').glob('*.txt')).read_text()
             self.assertIn(str(html_files[0]),text)
             self.assertTrue(text.endswith(audit.DOC_URL+'\n'+audit.FRAME+'\n'))
             copied=copy.call_args.args[0]
@@ -495,8 +523,8 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(result, 1)
             run.assert_called_once()
             self.assertEqual((manifest.read_bytes(), lock.read_bytes()), before)
-            text = next(root.glob('*.txt')).read_text()
-            boss = next(root.glob('*.html')).read_text()
+            text = next((root / 'security-audit').glob('*.txt')).read_text()
+            boss = next((root / 'security-audit').glob('*.html')).read_text()
             for report in (text, out.getvalue()):
                 self.assertIn('Bump enabled:', report)
                 self.assertIn('Review composer.json and composer.lock changes.', report)
@@ -583,8 +611,9 @@ class DdevPreflightTests(unittest.TestCase):
                 self.assertEqual(audit.main([str(root), '--no-details']), 2)
             self.assertIn('ddev start', err.getvalue())
             self.assertIn(audit.DOC_URL, err.getvalue())
-            self.assertEqual(list(root.glob('*.txt')), [])
-            self.assertEqual(list(root.glob('*.html')), [])
+            self.assertEqual(list((root / 'security-audit').glob('*.txt')), [])
+            self.assertEqual(list((root / 'security-audit').glob('*.html')), [])
+            self.assertFalse((root / 'security-audit').exists())
             run.assert_called_once()
 
     @patch.object(audit.subprocess, 'run')
